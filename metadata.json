@@ -1,0 +1,8 @@
+{
+  "name": "Lilith-OS",
+  "description": "Professional cyberpunk AI agent harness with 3D radial dashboard, voice equalizer, avatar stage, sandbox terminal, and RAG knowledge tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

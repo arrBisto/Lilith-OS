@@ -1,0 +1,178 @@
+package com.example.data.ai
+
+import com.example.data.local.BotPersonaEntity
+import com.example.data.local.DirectiveRuleEntity
+import com.example.data.local.GotchaEntity
+import com.example.data.local.RagDocumentEntity
+import com.example.data.local.SkillEntity
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+
+data class ChatAttachment(
+    val id: String,
+    val displayName: String,
+    val isImage: Boolean,
+    val uriString: String,
+    val sizeBytes: Long,
+    val textSnippet: String = ""
+)
+
+data class AiRequestContext(
+    val prompt: String,
+    val mode: String, // "Standard", "REA", "Craft"
+    val reasoningMode: String = "Fast", // "Fast", "Deep Think", "Agentic"
+    val includeRag: Boolean = true,
+    val attachments: List<ChatAttachment> = emptyList(),
+    val activeBot: BotPersonaEntity?,
+    val activeDirectives: List<DirectiveRuleEntity>,
+    val activeSkills: List<SkillEntity> = emptyList(),
+    val ragDocs: List<RagDocumentEntity>,
+    val gotchas: List<GotchaEntity>,
+    val modelId: String,
+    val thermalThrottled: Boolean
+)
+
+interface AiRepository {
+    val isFirebaseConnected: Boolean
+    fun streamReply(context: AiRequestContext): Flow<String>
+    suspend fun generateDynamicTabSchema(description: String): String
+}
+
+/**
+ * Sample offline implementation used when Firebase AI Logic is not enabled.
+ * Clearly labels every output as a sample response and surfaces the Firebase requirement.
+ */
+class OfflineSampleAiRepository : AiRepository {
+    override val isFirebaseConnected: Boolean = false
+
+    override fun streamReply(context: AiRequestContext): Flow<String> = flow {
+        val ragMatches = if (context.includeRag) {
+            findRelevantRagSnippets(context.prompt, context.ragDocs)
+        } else ""
+        val botName = context.activeBot?.name ?: "Lilith Core"
+        val directiveSummary = if (context.activeDirectives.isEmpty()) {
+            "None active"
+        } else {
+            context.activeDirectives.joinToString(", ") { it.name }
+        }
+        val thermalNote = if (context.thermalThrottled) {
+            "\n[THERMAL GUARD] Device temperature elevated — context capped at 2048 tokens."
+        } else ""
+
+        val attachmentSummary = if (context.attachments.isNotEmpty()) {
+            buildString {
+                append("\nAttached Context (${context.attachments.size}):\n")
+                context.attachments.forEach { att ->
+                    val kind = if (att.isImage) "IMAGE" else "FILE"
+                    append("• [$kind] ${att.displayName} (${att.sizeBytes} B)")
+                    if (att.textSnippet.isNotBlank()) {
+                        append("\n  Snippet: ${att.textSnippet.take(140).replace("\n", " ")}")
+                    }
+                    append("\n")
+                }
+            }
+        } else ""
+
+        val thinkingHeader = when (context.reasoningMode) {
+            "Deep Think" -> "Reasoning: Deep Think (multi-step verification active)\n"
+            "Agentic" -> "Reasoning: Agentic Harness Mode (tool & workspace planning active)\n"
+            else -> ""
+        }
+
+        val skillsSummary = if (context.activeSkills.isEmpty()) {
+            "None active"
+        } else {
+            "${context.activeSkills.size} enabled (${context.activeSkills.take(3).joinToString(", ") { it.triggerCommand }})"
+        }
+
+        val modeBody = when (context.mode) {
+            "REA" -> """
+                [SAMPLE RESPONSE — Firebase AI Logic not connected]
+                Mode: REA (Reverse Engineer Anything via rea_wrapper.lua)
+                Bot Persona: $botName | Model: ${context.modelId}
+                ${thinkingHeader}Active Directives: $directiveSummary | Skills: $skillsSummary$thermalNote$attachmentSummary
+                
+                Sandbox Pipeline Preview:
+                1. Dispatched to Proot Kali (`no-net`, `libseccomp` active)
+                2. Command: `node /opt/rea/dist/cli.js --mode=inspect "${context.prompt.take(64)}"`
+                3. Sample Findings:
+                   - Entry symbols & CFG branches cataloged
+                   - Guard against Gotcha #${context.gotchas.firstOrNull()?.id ?: 1}: ${context.gotchas.firstOrNull()?.title ?: "Nominal"}
+                
+                Note: Live Gemini reasoning over REA stdout/stderr requires enabling Firebase AI Logic in AI Studio.
+            """.trimIndent()
+
+            "Craft" -> """
+                [SAMPLE RESPONSE — Firebase AI Logic not connected]
+                Mode: Craft Anything (linux-aarch64 binary via craft_anything.lua)
+                Bot Persona: $botName | Model: ${context.modelId}
+                ${thinkingHeader}Active Directives: $directiveSummary | Skills: $skillsSummary$thermalNote$attachmentSummary
+                
+                Blueprint Synthesis Preview:
+                ```json
+                {
+                  "target": "aarch64-unknown-linux-gnu",
+                  "artifact": "${context.prompt.take(40).replace("\"", "'")}",
+                  "sandbox": "proot-kali-ephemeral",
+                  "status": "SAMPLE_BLUEPRINT"
+                }
+                ```
+                
+                Note: Live Gemini synthesis requires enabling Firebase AI Logic in AI Studio.
+            """.trimIndent()
+
+            else -> """
+                [SAMPLE RESPONSE — Firebase AI Logic not connected]
+                Persona: $botName (${context.modelId}) | Directives: $directiveSummary | Skills: $skillsSummary
+                ${thinkingHeader.trimEnd()}$thermalNote$attachmentSummary
+                
+                Request received: "${context.prompt}"
+                ${if (ragMatches.isNotEmpty()) "\nLocal RAG Matches (${ragMatches.lines().size}):\n$ragMatches\n" else ""}
+                ```kotlin
+                // Sample harness dispatch stub (${context.modelId})
+                harness.dispatch(mode = "${context.reasoningMode}", attachments = ${context.attachments.size})
+                ```
+                
+                Note: Enable Firebase in AI Studio to connect this prompt pipeline directly to Gemini via Firebase AI Logic.
+            """.trimIndent()
+        }
+
+        val words = modeBody.split(" ")
+        val builder = StringBuilder()
+        for ((index, word) in words.withIndex()) {
+            if (index > 0) builder.append(" ")
+            builder.append(word)
+            emit(builder.toString())
+            delay(18L)
+        }
+    }
+
+    override suspend fun generateDynamicTabSchema(description: String): String {
+        delay(250L)
+        val safeTitle = description.trim().ifBlank { "Custom Telemetry Panel" }.take(32).replace("\"", "'")
+        return """
+            {
+              "title": "$safeTitle",
+              "subtitle": "Sample Schema (Enable Firebase for AI-generated layouts)",
+              "components": [
+                { "type": "metric", "label": "Pipeline State", "value": "READY", "accent": true },
+                { "type": "card", "title": "Generated Specification", "body": "Target layout for: $safeTitle" },
+                { "type": "progress", "label": "Sandbox Readiness", "progress": 0.72 },
+                { "type": "list", "title": "Bound Modules", "items": ["Proot Kali Shell", "AndroidKeyStore Vault", "Watchdog Heartbeat"] },
+                { "type": "button", "label": "Execute Sample Action", "action": "RUN_SAMPLE" }
+              ]
+            }
+        """.trimIndent()
+    }
+
+    private fun findRelevantRagSnippets(query: String, docs: List<RagDocumentEntity>): String {
+        if (docs.isEmpty()) return ""
+        val tokens = query.lowercase().split(Regex("\\W+")).filter { it.length >= 3 }.toSet()
+        val matched = docs.mapNotNull { doc ->
+            val hits = tokens.count { doc.fullText.lowercase().contains(it) || doc.title.lowercase().contains(it) }
+            if (hits > 0 || tokens.isEmpty()) "• [${doc.title}] ${doc.contentPreview.take(120)}" else null
+        }.take(3)
+        return matched.joinToString("\n")
+    }
+}

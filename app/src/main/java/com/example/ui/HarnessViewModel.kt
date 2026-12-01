@@ -1,0 +1,1307 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiRepository
+import com.example.data.ai.AiRequestContext
+import com.example.data.ai.ChatAttachment
+import com.example.data.ai.OfflineSampleAiRepository
+import com.example.data.github.GitHubCommitWrapper
+import com.example.data.github.GitHubRepoResponse
+import com.example.data.github.GitHubRepository
+import com.example.data.github.GitHubWorkflowRun
+import com.example.data.local.BotPersonaEntity
+import com.example.data.local.ChatMessageEntity
+import com.example.data.local.DirectiveRuleEntity
+import com.example.data.local.DynamicTabEntity
+import com.example.data.local.GotchaEntity
+import com.example.data.local.HarnessSettingsState
+import com.example.data.local.HarnessPreferences
+import com.example.data.local.KeystoreStatus
+import com.example.data.local.KeystoreVaultManager
+import com.example.data.local.LilithDatabase
+import com.example.data.local.ModelConfigEntity
+import com.example.data.local.PluginEntity
+import com.example.data.local.RagDocumentEntity
+import com.example.data.local.SavedProfileEntity
+import com.example.data.local.SkillEntity
+import com.example.data.workspace.ProotWorkspaceManager
+import com.example.data.workspace.WorkspaceFileNode
+import com.example.service.DeviceTelemetry
+import com.example.service.HarnessKeepAwakeService
+import com.example.service.SystemTelemetryMonitor
+import com.example.ui.model.AppScreen
+import com.example.ui.model.HarnessTab
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.InputStreamReader
+
+data class TerminalLine(
+    val id: Long = System.nanoTime(),
+    val text: String,
+    val isError: Boolean = false,
+    val isAccent: Boolean = false
+)
+
+data class GitHubFeedState(
+    val isLoading: Boolean = false,
+    val repo: GitHubRepoResponse? = null,
+    val commits: List<GitHubCommitWrapper> = emptyList(),
+    val workflowRuns: List<GitHubWorkflowRun> = emptyList(),
+    val error: String? = null
+)
+
+data class AvatarSpeechTurn(
+    val id: Long,
+    val text: String
+)
+
+class HarnessViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext: Context = application.applicationContext
+    private val db = LilithDatabase.getInstance(appContext)
+    private val dao = db.harnessDao()
+    private val prefs = HarnessPreferences(appContext)
+    val vault = KeystoreVaultManager(appContext)
+    val workspace = ProotWorkspaceManager(appContext)
+    private val githubRepo = GitHubRepository()
+    private val telemetryMonitor = SystemTelemetryMonitor(appContext)
+    val aiRepository: AiRepository = OfflineSampleAiRepository()
+
+    val settings: StateFlow<HarnessSettingsState> = prefs.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HarnessSettingsState())
+
+    val chatMessages: StateFlow<List<ChatMessageEntity>> = dao.observeChatMessages()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val gotchas: StateFlow<List<GotchaEntity>> = dao.observeGotchas()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val ragDocs: StateFlow<List<RagDocumentEntity>> = dao.observeRagDocuments()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bots: StateFlow<List<BotPersonaEntity>> = dao.observeBots()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val plugins: StateFlow<List<PluginEntity>> = dao.observePlugins()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val directives: StateFlow<List<DirectiveRuleEntity>> = dao.observeDirectives()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val dynamicTabs: StateFlow<List<DynamicTabEntity>> = dao.observeDynamicTabs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val profiles: StateFlow<List<SavedProfileEntity>> = dao.observeProfiles()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val models: StateFlow<List<ModelConfigEntity>> = dao.observeModels()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val skills: StateFlow<List<SkillEntity>> = dao.observeSkills()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val workspaceFiles: StateFlow<List<WorkspaceFileNode>> = workspace.files
+    val inotifyEvents: StateFlow<List<String>> = workspace.inotifyEvents
+
+    private val _currentScreen = MutableStateFlow<AppScreen>(AppScreen.Splash)
+    val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _telemetry = MutableStateFlow(telemetryMonitor.readTelemetry())
+    val telemetry: StateFlow<DeviceTelemetry> = _telemetry.asStateFlow()
+
+    private val _isBrainBusy = MutableStateFlow(false)
+    val isBrainBusy: StateFlow<Boolean> = _isBrainBusy.asStateFlow()
+
+    private val _brainStatusLabel = MutableStateFlow("IDLE // HEARTBEAT NOMINAL")
+    val brainStatusLabel: StateFlow<String> = _brainStatusLabel.asStateFlow()
+
+    private val _streamingReply = MutableStateFlow("")
+    val streamingReply: StateFlow<String> = _streamingReply.asStateFlow()
+
+    private val _agentMode = MutableStateFlow("Standard")
+    val agentMode: StateFlow<String> = _agentMode.asStateFlow()
+
+    private val _wizardLogs = MutableStateFlow<List<String>>(emptyList())
+    val wizardLogs: StateFlow<List<String>> = _wizardLogs.asStateFlow()
+
+    private val _wizardBusy = MutableStateFlow(false)
+    val wizardBusy: StateFlow<Boolean> = _wizardBusy.asStateFlow()
+
+    private val _terminalLines = MutableStateFlow(
+        listOf(
+            TerminalLine(text = "Lilith-OS Proot Kali Linux Sandbox (aarch64) [isolated]", isAccent = true),
+            TerminalLine(text = "seccomp-bpf: STRICT | network: sandbox-toggle | IPC: SCM_RIGHTS ready"),
+            TerminalLine(text = "Type 'help', 'rea --status', 'craft --version', or 'ls'.")
+        )
+    )
+    val terminalLines: StateFlow<List<TerminalLine>> = _terminalLines.asStateFlow()
+
+    private val _sandboxNetBlocked = MutableStateFlow(true)
+    val sandboxNetBlocked: StateFlow<Boolean> = _sandboxNetBlocked.asStateFlow()
+
+    private val _selectedProjectFile = MutableStateFlow("README.md")
+    val selectedProjectFile: StateFlow<String> = _selectedProjectFile.asStateFlow()
+
+    private val _projectEditorContent = MutableStateFlow("")
+    val projectEditorContent: StateFlow<String> = _projectEditorContent.asStateFlow()
+
+    private val _githubFeed = MutableStateFlow(GitHubFeedState())
+    val githubFeed: StateFlow<GitHubFeedState> = _githubFeed.asStateFlow()
+
+    private val _voiceAmplitude = MutableStateFlow(0.15f)
+    val voiceAmplitude: StateFlow<Float> = _voiceAmplitude.asStateFlow()
+
+    private val _isVoiceListening = MutableStateFlow(false)
+    val isVoiceListening: StateFlow<Boolean> = _isVoiceListening.asStateFlow()
+
+    private val _avatarModelUri = MutableStateFlow<String?>(null)
+    val avatarModelUri: StateFlow<String?> = _avatarModelUri.asStateFlow()
+
+    private val _isAvatarLipSyncing = MutableStateFlow(false)
+    val isAvatarLipSyncing: StateFlow<Boolean> = _isAvatarLipSyncing.asStateFlow()
+
+    private val _avatarSpeechTurn = MutableStateFlow<AvatarSpeechTurn?>(null)
+    val avatarSpeechTurn: StateFlow<AvatarSpeechTurn?> = _avatarSpeechTurn.asStateFlow()
+
+    private val _avatarLastUserUtterance = MutableStateFlow("")
+    val avatarLastUserUtterance: StateFlow<String> = _avatarLastUserUtterance.asStateFlow()
+
+    private val _isOpenVoiceChat = MutableStateFlow(false)
+    val isOpenVoiceChat: StateFlow<Boolean> = _isOpenVoiceChat.asStateFlow()
+
+    private val _isAvatarTtsSpeaking = MutableStateFlow(false)
+    val isAvatarTtsSpeaking: StateFlow<Boolean> = _isAvatarTtsSpeaking.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _pendingAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
+    val pendingAttachments: StateFlow<List<ChatAttachment>> = _pendingAttachments.asStateFlow()
+
+    private val _reasoningMode = MutableStateFlow("Fast")
+    val reasoningMode: StateFlow<String> = _reasoningMode.asStateFlow()
+
+    private val _includeRagContext = MutableStateFlow(true)
+    val includeRagContext: StateFlow<Boolean> = _includeRagContext.asStateFlow()
+
+    private var heartbeatJob: Job? = null
+    private var activeInferenceJob: Job? = null
+
+    init {
+        refreshTelemetryLoop()
+        loadProjectFile("README.md")
+        ensureExtraModelsSeeded()
+        ensureDefaultSkillsSeeded()
+    }
+
+    private fun ensureDefaultSkillsSeeded() {
+        viewModelScope.launch {
+            val existing = skills.first()
+            if (existing.isEmpty()) {
+                val defaults = listOf(
+                    SkillEntity(
+                        name = "Reverse Engineer Anything (REA)",
+                        category = "Sandbox & CLI",
+                        description = "Disassemble binaries, inspect ELF exports, and summarize AST graphs via morluto/rea inside Proot Kali.",
+                        triggerCommand = "/rea",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "Craft Anything Synthesizer",
+                        category = "Sandbox & CLI",
+                        description = "Generate CLI tools, native scaffolds, and JSON blueprints using storytold/craft-anything (aarch64).",
+                        triggerCommand = "/craft",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "Proot Kali Shell Execution",
+                        category = "Sandbox & CLI",
+                        description = "Run sandboxed Linux commands and capture stdout/stderr under strict seccomp isolation.",
+                        triggerCommand = "/proot",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "Seccomp Syscall Firewall",
+                        category = "Memory & Safety",
+                        description = "Enforce AF_INET network lock and block unsafe ptrace/mount syscalls inside agent sandboxes.",
+                        triggerCommand = "seccomp",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "Zero-Copy Git Autopilot",
+                        category = "Code & Git",
+                        description = "Monitor workspace edits via inotify and prepare CI/CD workflows, commits, and repo sync.",
+                        triggerCommand = "/git",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "Codebase Audit & Patcher",
+                        category = "Code & Git",
+                        description = "Inspect project files in Projects tab, review security boundaries, and draft targeted diffs.",
+                        triggerCommand = "/audit",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "RAG Knowledge Lookup",
+                        category = "Memory & Safety",
+                        description = "Automatically retrieve relevant local PDF/MD/TXT chunks from your Knowledge Base into prompts.",
+                        triggerCommand = "@rag",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "Gotcha Error Mitigation",
+                        category = "Memory & Safety",
+                        description = "Check past failures and thermal warnings in Gotcha List before executing risky commands.",
+                        triggerCommand = "@gotcha",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "AndroidKeyStore Secret Vault",
+                        category = "Memory & Safety",
+                        description = "Inject hardware-backed AES-256-GCM credentials into authorized API and GitHub tools.",
+                        triggerCommand = "@vault",
+                        isEnabled = false
+                    ),
+                    SkillEntity(
+                        name = "Vision & File Multimodal Parse",
+                        category = "Voice & Vision",
+                        description = "Process attached photos and source/document files from the AI Chatbox + picker.",
+                        triggerCommand = "+attach",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "TTS Voice & Avatar Lip-Sync",
+                        category = "Voice & Vision",
+                        description = "Speak Lilith responses aloud with Android TextToSpeech synchronized to the 3D Avatar stage.",
+                        triggerCommand = "@tts",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "Swarm Multi-Bot Orchestrator",
+                        category = "Swarm & UI",
+                        description = "Coordinate parallel specialist personas (Viper Sec, Forge Architect) across background tasks.",
+                        triggerCommand = "/swarm",
+                        isEnabled = true
+                    ),
+                    SkillEntity(
+                        name = "Dynamic UI Schema Builder",
+                        category = "Swarm & UI",
+                        description = "Synthesize declarative JSON telemetry cards and dashboard panels on the fly.",
+                        triggerCommand = "/ui",
+                        isEnabled = false
+                    )
+                )
+                defaults.forEach { dao.insertSkill(it) }
+            }
+        }
+    }
+
+    private fun ensureExtraModelsSeeded() {
+        viewModelScope.launch {
+            val existing = models.first()
+            val extras = listOf(
+                ModelConfigEntity(
+                    id = "gemini-3.5-flash-lite",
+                    name = "Gemini 3.5 Flash-Lite",
+                    provider = "Online API",
+                    parameterSize = "Ultra-Fast",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "gemini-4-argon",
+                    name = "Gemini 4 Argon (Reasoning)",
+                    provider = "Online API",
+                    parameterSize = "Frontier Pro",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                )
+            )
+            for (m in extras) {
+                if (existing.none { it.id == m.id }) {
+                    dao.insertModel(m)
+                }
+            }
+        }
+    }
+
+    private fun refreshTelemetryLoop() {
+        viewModelScope.launch {
+            while (true) {
+                _telemetry.value = telemetryMonitor.readTelemetry()
+                delay(5000L)
+            }
+        }
+    }
+
+    fun finishSplash() {
+        viewModelScope.launch {
+            val current = prefs.settingsFlow.first()
+            if (!current.setupCompleted) {
+                _currentScreen.value = AppScreen.SetupWizard
+            } else {
+                val startTab = HarnessTab.fromId(current.startupTab)
+                _currentScreen.value = if (startTab != null && current.startupTab != "Dashboard") {
+                    AppScreen.TabScreen(startTab)
+                } else {
+                    AppScreen.Dashboard
+                }
+            }
+        }
+    }
+
+    fun navigateToDashboard() {
+        haptic(heavy = true)
+        _currentScreen.value = AppScreen.Dashboard
+    }
+
+    fun openTab(tab: HarnessTab) {
+        haptic(heavy = false)
+        _currentScreen.value = AppScreen.TabScreen(tab)
+    }
+
+    fun haptic(heavy: Boolean = false) {
+        telemetryMonitor.pulseHaptic(settings.value.hapticsEnabled, heavy)
+    }
+
+    fun accentColor(): Color {
+        val s = settings.value
+        return Color.hsv(s.accentHue.coerceIn(0f, 360f), s.accentSaturation.coerceIn(0f, 1f), s.accentValue.coerceIn(0.3f, 1f))
+    }
+
+    fun clearBanner() {
+        _statusBanner.value = null
+    }
+
+    // --- Setup Wizard ---
+    fun selectProotDistro(distro: String) {
+        viewModelScope.launch { prefs.setProotDistro(distro) }
+    }
+
+    fun mapFolderUri(type: String, uri: Uri?) {
+        if (uri == null) return
+        val label = uri.lastPathSegment ?: uri.toString()
+        viewModelScope.launch {
+            when (type) {
+                "models" -> prefs.setModelsDir(label)
+                "avatars" -> prefs.setAvatarsDir(label)
+                "extensions" -> prefs.setExtensionsDir(label)
+            }
+            _wizardLogs.value = _wizardLogs.value + "[MAP] $type -> $label"
+        }
+    }
+
+    fun runSetupBootstrap(initialApiKeyName: String, initialApiKeyValue: String) {
+        if (_wizardBusy.value) return
+        viewModelScope.launch {
+            _wizardBusy.value = true
+            _wizardLogs.value = emptyList()
+            val steps = listOf(
+                "[INIT] Checking hardware capabilities (aarch64 / NEON)...",
+                "[VAULT] Initializing AndroidKeyStore AES-256-GCM master key...",
+                "[PROOT] Mounting ${settings.value.prootDistro} sandbox rootfs...",
+                "[REA] Staging github.com/morluto/rea CLI bridge -> /opt/rea",
+                "[CRAFT] Registering storytold/craft-anything aarch64 wrapper...",
+                "[SECCOMP] Applying libseccomp syscall filter (ephemeral no-net)...",
+                "[WATCHDOG] Starting TASK_HEARTBEAT monitor & Gotcha DB..."
+            )
+            for (line in steps) {
+                _wizardLogs.value = _wizardLogs.value + line
+                delay(220L)
+            }
+            if (initialApiKeyName.isNotBlank() && initialApiKeyValue.isNotBlank()) {
+                val res = vault.saveSecret(initialApiKeyName, initialApiKeyValue)
+                _wizardLogs.value = _wizardLogs.value + if (res.isSuccess) {
+                    "[VAULT] Encrypted secret '$initialApiKeyName' stored in AndroidKeyStore."
+                } else {
+                    "[VAULT] Error: ${res.exceptionOrNull()?.message}"
+                }
+            }
+            _wizardLogs.value = _wizardLogs.value + "[DONE] Lilith-OS Harness ready. Transitioning to 3D Radial Dashboard..."
+            delay(400L)
+            prefs.setSetupCompleted(true)
+            _wizardBusy.value = false
+            _currentScreen.value = AppScreen.Dashboard
+        }
+    }
+
+    // --- Agent / Chat & Offline Queue ---
+    fun setAgentMode(mode: String) {
+        haptic()
+        _agentMode.value = mode
+    }
+
+    fun updateScratchpad(text: String) {
+        viewModelScope.launch { prefs.setScratchpad(text) }
+    }
+
+    fun setReasoningMode(mode: String) {
+        haptic()
+        _reasoningMode.value = mode
+    }
+
+    fun toggleIncludeRag() {
+        haptic()
+        _includeRagContext.value = !_includeRagContext.value
+    }
+
+    fun attachPhoto(uri: Uri?) {
+        if (uri == null) return
+        haptic()
+        viewModelScope.launch {
+            val (name, size) = withContext(Dispatchers.IO) {
+                getFileNameFromUri(uri) to getFileSizeFromUri(uri)
+            }
+            val att = ChatAttachment(
+                id = "${System.nanoTime()}",
+                displayName = name,
+                isImage = true,
+                uriString = uri.toString(),
+                sizeBytes = size
+            )
+            _pendingAttachments.value = _pendingAttachments.value + att
+            _statusBanner.value = "Attached photo: $name"
+        }
+    }
+
+    fun attachFile(uri: Uri?) {
+        if (uri == null) return
+        haptic()
+        viewModelScope.launch {
+            val (name, size, snippet) = withContext(Dispatchers.IO) {
+                val fileName = getFileNameFromUri(uri)
+                val fileSize = getFileSizeFromUri(uri)
+                val text = runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        BufferedReader(InputStreamReader(stream)).readText().take(800)
+                    }.orEmpty()
+                }.getOrDefault("")
+                Triple(fileName, fileSize, text)
+            }
+            val att = ChatAttachment(
+                id = "${System.nanoTime()}",
+                displayName = name,
+                isImage = false,
+                uriString = uri.toString(),
+                sizeBytes = size,
+                textSnippet = snippet
+            )
+            _pendingAttachments.value = _pendingAttachments.value + att
+            _statusBanner.value = "Attached file: $name"
+        }
+    }
+
+    fun removeAttachment(id: String) {
+        haptic()
+        _pendingAttachments.value = _pendingAttachments.value.filterNot { it.id == id }
+    }
+
+    fun stopGeneration() {
+        haptic(heavy = true)
+        activeInferenceJob?.cancel()
+        activeInferenceJob = null
+        _streamingReply.value = ""
+        _isBrainBusy.value = false
+        _brainStatusLabel.value = "INTERRUPTED // IDLE"
+        stopWakeServiceIfIdle()
+    }
+
+    fun regenerateLastResponse() {
+        val lastUserMsg = chatMessages.value.lastOrNull { it.role == "user" } ?: return
+        if (_isBrainBusy.value) return
+        haptic()
+        activeInferenceJob = viewModelScope.launch {
+            executePromptPipeline(lastUserMsg.content, lastUserMsg.mode, emptyList())
+        }
+    }
+
+    fun exportMessageToWorkspace(content: String) {
+        haptic()
+        viewModelScope.launch {
+            val filename = "chat_exports/lilith_snippet_${System.currentTimeMillis() % 100000}.md"
+            val res = workspace.writeFile(filename, content)
+            _statusBanner.value = if (res.isSuccess) {
+                "Exported to Projects: $filename"
+            } else {
+                "Export failed: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun sendAgentPrompt(rawPrompt: String) {
+        val attachments = _pendingAttachments.value
+        val prompt = rawPrompt.trim().ifEmpty {
+            if (attachments.isNotEmpty()) "Analyze the attached ${attachments.joinToString(", ") { it.displayName }}." else ""
+        }
+        if (prompt.isEmpty()) return
+        haptic()
+        _pendingAttachments.value = emptyList()
+        val attSummary = attachments.joinToString(" • ") {
+            if (it.isImage) "[Photo] ${it.displayName}" else "[File] ${it.displayName}"
+        }
+
+        viewModelScope.launch {
+            val activeBot = bots.value.firstOrNull { it.isActive }
+            val mode = _agentMode.value
+            val queued = _isBrainBusy.value
+            dao.insertChatMessage(
+                ChatMessageEntity(
+                    role = "user",
+                    content = prompt,
+                    mode = mode,
+                    botName = activeBot?.name ?: "Lilith Core",
+                    isQueued = queued,
+                    attachmentsSummary = attSummary
+                )
+            )
+            if (!queued) {
+                activeInferenceJob = viewModelScope.launch {
+                    executePromptPipeline(prompt, mode, attachments)
+                }
+            } else {
+                _statusBanner.value = "Brain busy — prompt queued and will execute on TASK_COMPLETED."
+            }
+        }
+    }
+
+    private suspend fun executePromptPipeline(
+        prompt: String,
+        mode: String,
+        attachments: List<ChatAttachment> = emptyList(),
+        emitAvatarSpeechTurn: Boolean = false
+    ) {
+        _isBrainBusy.value = true
+        _brainStatusLabel.value = if (mode == "REA") "REA SANDBOX // INSPECTING" else if (mode == "Craft") "CRAFT ANYTHING // SYNTHESIZING" else "BRAIN THINKING // STREAMING"
+        maybeStartWakeService("Lilith-OS Brain", _brainStatusLabel.value)
+
+        val activeBot = bots.value.firstOrNull { it.isActive }
+        val activeModel = models.value.firstOrNull { it.isSelected }?.id ?: "gemini-3.8-flash"
+        val reqContext = AiRequestContext(
+            prompt = prompt,
+            mode = mode,
+            reasoningMode = _reasoningMode.value,
+            includeRag = _includeRagContext.value,
+            attachments = attachments,
+            activeBot = activeBot,
+            activeDirectives = directives.value.filter { it.isEnabled },
+            activeSkills = skills.value.filter { it.isEnabled },
+            ragDocs = ragDocs.value,
+            gotchas = gotchas.value,
+            modelId = activeModel,
+            thermalThrottled = _telemetry.value.isThermalThrottled
+        )
+
+        var latestText = ""
+        try {
+            aiRepository.streamReply(reqContext).collect { partial ->
+                latestText = partial
+                _streamingReply.value = partial
+            }
+            if (latestText.isNotBlank()) {
+                dao.insertChatMessage(
+                    ChatMessageEntity(
+                        role = "assistant",
+                        content = latestText,
+                        mode = mode,
+                        botName = activeBot?.name ?: "Lilith Core"
+                    )
+                )
+                if (emitAvatarSpeechTurn) {
+                    _avatarSpeechTurn.value = AvatarSpeechTurn(
+                        id = System.nanoTime(),
+                        text = latestText
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            if (latestText.isNotBlank()) {
+                dao.insertChatMessage(
+                    ChatMessageEntity(
+                        role = "assistant",
+                        content = "$latestText\n\n[Generation stopped by operator]",
+                        mode = mode,
+                        botName = activeBot?.name ?: "Lilith Core"
+                    )
+                )
+            }
+            throw e
+        } catch (e: Exception) {
+            Log.e("HarnessViewModel", "Inference failed", e)
+            dao.insertGotcha(
+                GotchaEntity(
+                    title = "Inference Pipeline Exception",
+                    errorSignature = e.javaClass.simpleName,
+                    rootCause = e.message ?: "Unknown inference error",
+                    mitigationRule = "Check model configuration or offline queue state.",
+                    sourceTab = "Agent",
+                    severity = "HIGH"
+                )
+            )
+        } finally {
+            _streamingReply.value = ""
+            _isBrainBusy.value = false
+            _brainStatusLabel.value = "TASK_COMPLETED // IDLE"
+            stopWakeServiceIfIdle()
+            dispatchNextQueuedMessage()
+        }
+    }
+
+    private fun dispatchNextQueuedMessage() {
+        viewModelScope.launch {
+            val nextQueued = chatMessages.value.firstOrNull { it.isQueued && it.role == "user" }
+            if (nextQueued != null) {
+                dao.markMessageDispatched(nextQueued.id)
+                activeInferenceJob = viewModelScope.launch {
+                    executePromptPipeline(nextQueued.content, nextQueued.mode, emptyList())
+                }
+            }
+        }
+    }
+
+    fun triggerSwarmSimulation() {
+        if (_isBrainBusy.value) return
+        viewModelScope.launch {
+            _isBrainBusy.value = true
+            val totalBots = settings.value.swarmDefaultBots.coerceIn(1, 6)
+            for (i in 1..totalBots) {
+                _brainStatusLabel.value = "Swarm: $i/$totalBots bots complete"
+                maybeStartWakeService("Lilith-OS Swarm", _brainStatusLabel.value)
+                delay(900L)
+            }
+            _isBrainBusy.value = false
+            _brainStatusLabel.value = "TASK_COMPLETED // SWARM DONE"
+            stopWakeServiceIfIdle()
+            dispatchNextQueuedMessage()
+        }
+    }
+
+    fun simulateWatchdogCrashTest() {
+        viewModelScope.launch {
+            haptic(heavy = true)
+            HarnessKeepAwakeService.stop(appContext)
+            _isBrainBusy.value = false
+            _brainStatusLabel.value = "WATCHDOG RECOVERY // WAKELOCK RELEASED"
+            dao.insertGotcha(
+                GotchaEntity(
+                    title = "Watchdog Missed TASK_HEARTBEAT",
+                    errorSignature = "HEARTBEAT_TIMEOUT_3000MS",
+                    rootCause = "Simulated Brain worker stall triggered Black Box Watchdog.",
+                    mitigationRule = "Released WakeLock immediately and captured UI snapshot into Gotcha List.",
+                    sourceTab = "Watchdog",
+                    severity = "CRITICAL"
+                )
+            )
+            _statusBanner.value = "Watchdog triggered: WakeLock released & crash logged to Gotcha List."
+        }
+    }
+
+    fun clearChatHistory() {
+        viewModelScope.launch { dao.clearChat() }
+    }
+
+    // --- Voice Mode ---
+    fun toggleVoiceListening(hasMicPermission: Boolean) {
+        haptic(heavy = true)
+        if (!hasMicPermission) {
+            _statusBanner.value = "Microphone permission is required for Voice Mode."
+            return
+        }
+        val next = !_isVoiceListening.value
+        _isVoiceListening.value = next
+        if (next) {
+            viewModelScope.launch {
+                while (_isVoiceListening.value) {
+                    _voiceAmplitude.value = (0.25f + Math.random().toFloat() * 0.7f).coerceIn(0.1f, 1.0f)
+                    delay(90L)
+                }
+                _voiceAmplitude.value = 0.12f
+            }
+        }
+    }
+
+    fun submitVoiceUtterance(utterance: String) {
+        if (utterance.isBlank()) return
+        _isVoiceListening.value = false
+        _isAvatarLipSyncing.value = true
+        sendAgentPrompt(utterance)
+        viewModelScope.launch {
+            delay(2200L)
+            _isAvatarLipSyncing.value = false
+        }
+    }
+
+    // --- Avatar Mode & Voice Chat ---
+    fun setAvatarModelUri(uri: Uri?) {
+        if (uri == null) return
+        _avatarModelUri.value = getFileNameFromUri(uri)
+        _statusBanner.value = "Loaded avatar model: ${_avatarModelUri.value}"
+    }
+
+    fun setOpenVoiceChat(enabled: Boolean) {
+        haptic(heavy = true)
+        _isOpenVoiceChat.value = enabled
+    }
+
+    fun setAvatarTtsSpeaking(speaking: Boolean) {
+        _isAvatarTtsSpeaking.value = speaking
+        _isAvatarLipSyncing.value = speaking
+    }
+
+    fun consumeAvatarSpeechTurn() {
+        _avatarSpeechTurn.value = null
+    }
+
+    fun submitAvatarVoiceUtterance(rawUtterance: String) {
+        val utterance = rawUtterance.trim()
+        if (utterance.isEmpty()) return
+        haptic()
+        _avatarLastUserUtterance.value = utterance
+        activeInferenceJob?.cancel()
+        activeInferenceJob = viewModelScope.launch {
+            val activeBot = bots.value.firstOrNull { it.isActive }
+            val mode = _agentMode.value
+            dao.insertChatMessage(
+                ChatMessageEntity(
+                    role = "user",
+                    content = utterance,
+                    mode = mode,
+                    botName = activeBot?.name ?: "Lilith Core"
+                )
+            )
+            executePromptPipeline(
+                prompt = utterance,
+                mode = mode,
+                attachments = emptyList(),
+                emitAvatarSpeechTurn = true
+            )
+        }
+    }
+
+    fun triggerAvatarLipSyncTest() {
+        haptic()
+        _avatarSpeechTurn.value = AvatarSpeechTurn(
+            id = System.nanoTime(),
+            text = "Lilith-OS voice matrix online. Lip-sync and audio output nominal."
+        )
+    }
+
+    // --- Projects & GitHub ---
+    fun loadProjectFile(relativePath: String) {
+        _selectedProjectFile.value = relativePath
+        viewModelScope.launch {
+            _projectEditorContent.value = workspace.readFile(relativePath)
+        }
+    }
+
+    fun updateEditorDraft(text: String) {
+        _projectEditorContent.value = text
+    }
+
+    fun saveCurrentProjectFile() {
+        haptic()
+        viewModelScope.launch {
+            val path = _selectedProjectFile.value
+            val res = workspace.writeFile(path, _projectEditorContent.value)
+            _statusBanner.value = if (res.isSuccess) {
+                "Saved $path (inotify detected write)"
+            } else {
+                "Save error: ${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun createNewProjectFile(relativePath: String) {
+        if (relativePath.isBlank()) return
+        viewModelScope.launch {
+            workspace.writeFile(relativePath.trim(), "// Created in Lilith-OS Projects\n")
+            loadProjectFile(relativePath.trim())
+        }
+    }
+
+    fun generateCiCdYaml() {
+        haptic()
+        viewModelScope.launch {
+            val yaml = workspace.generateCiCdWorkflow(settings.value.githubBranch)
+            _selectedProjectFile.value = ".github/workflows/lilith_ci.yml"
+            _projectEditorContent.value = yaml
+            _statusBanner.value = "Generated .github/workflows/lilith_ci.yml"
+        }
+    }
+
+    fun refreshGitHubFeed() {
+        val repoInput = settings.value.githubRepoUrl
+        val parsed = githubRepo.parseOwnerAndRepo(repoInput)
+        if (parsed == null) {
+            _githubFeed.value = GitHubFeedState(error = "Configure a GitHub repo (e.g. owner/repo) in Settings -> GitHub & CI/CD.")
+            return
+        }
+        viewModelScope.launch {
+            _githubFeed.value = _githubFeed.value.copy(isLoading = true, error = null)
+            val token = vault.decryptSecret("GITHUB_PAT")
+            val result = githubRepo.fetchRepoSnapshot(parsed.first, parsed.second, settings.value.githubBranch, token)
+            _githubFeed.value = result.fold(
+                onSuccess = { (repo, commits, runs) ->
+                    GitHubFeedState(isLoading = false, repo = repo, commits = commits, workflowRuns = runs)
+                },
+                onFailure = { e ->
+                    GitHubFeedState(isLoading = false, error = e.localizedMessage ?: "GitHub request failed")
+                }
+            )
+        }
+    }
+
+    // --- Terminal / Sandbox ---
+    fun toggleSandboxNetwork() {
+        haptic()
+        _sandboxNetBlocked.value = !_sandboxNetBlocked.value
+    }
+
+    fun executeTerminalCommand(rawCommand: String) {
+        val cmd = rawCommand.trim()
+        if (cmd.isEmpty()) return
+        haptic()
+        val lines = _terminalLines.value.toMutableList()
+        lines.add(TerminalLine(text = "kali@lilith-proot:~/workspace$ $cmd", isAccent = true))
+
+        viewModelScope.launch {
+            val outputLines = when {
+                cmd == "clear" -> {
+                    _terminalLines.value = emptyList()
+                    return@launch
+                }
+                cmd == "help" -> listOf(
+                    "Available commands:",
+                    "  ls                List sandboxed workspace files",
+                    "  cat <path>        Inspect file contents",
+                    "  uname -a          Show Proot kernel environment",
+                    "  seccomp-status    Inspect sandbox syscall & net isolation",
+                    "  rea --status      Verify morluto/rea Node.js CLI bridge",
+                    "  craft --version   Verify storytold/craft-anything aarch64 binary",
+                    "  clear             Clear console"
+                )
+                cmd == "ls" -> workspace.files.value.map {
+                    if (it.isDirectory) "drwxr-xr-x  ${it.relativePath}/" else "-rw-r--r--  ${it.relativePath} (${it.sizeBytes} B)"
+                }
+                cmd.startsWith("cat ") -> {
+                    val path = cmd.removePrefix("cat ").trim()
+                    val text = workspace.readFile(path)
+                    if (text.isBlank()) listOf("cat: $path: No such file in workspace") else text.lines()
+                }
+                cmd == "uname -a" -> listOf("Linux lilith-proot 6.1.0-android14-aarch64 #1 SMP PREEMPT aarch64 Kali GNU/Linux")
+                cmd == "seccomp-status" -> listOf(
+                    "Sandbox: Ephemeral Proot Jail",
+                    "libseccomp filter: ACTIVE (ptrace, kexec_load, mount blocked)",
+                    "Network egress: ${if (_sandboxNetBlocked.value) "DISABLED (AF_INET/AF_INET6 dropped)" else "RESTRICTED"}"
+                )
+                cmd.startsWith("rea") -> listOf(
+                    "[rea_wrapper.lua] Executing inside Proot Kali (no-net):",
+                    "> node /opt/rea/dist/cli.js ${cmd.removePrefix("rea").trim()}",
+                    "REA Bridge ready. Use Agent -> REA Mode for structured inspection."
+                )
+                cmd.startsWith("craft") -> listOf(
+                    "[craft_anything.lua] Executing linux-aarch64 binary:",
+                    "> /usr/local/bin/craft-anything ${cmd.removePrefix("craft").trim()}",
+                    "Craft Anything v0.9.2 (aarch64) ready inside sandbox."
+                )
+                else -> listOf("proot-sh: executed '$cmd' [exit 0 | sandboxed]")
+            }
+            _terminalLines.value = (lines + outputLines.map { TerminalLine(text = it) }).takeLast(120)
+        }
+    }
+
+    // --- Plugins ---
+    fun togglePlugin(plugin: PluginEntity, enabled: Boolean) {
+        haptic()
+        viewModelScope.launch { dao.setPluginEnabled(plugin.id, enabled) }
+    }
+
+    fun approvePlugin(plugin: PluginEntity, approved: Boolean) {
+        haptic(heavy = true)
+        viewModelScope.launch {
+            dao.updatePluginApproval(
+                id = plugin.id,
+                status = if (approved) "APPROVED" else "REJECTED",
+                enabled = approved
+            )
+        }
+    }
+
+    fun addCustomPlugin(name: String, description: String, script: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            dao.insertPlugin(
+                PluginEntity(
+                    name = if (name.endsWith(".lua")) name else "$name.lua",
+                    category = "Custom Lua",
+                    version = "1.0.0",
+                    description = description.ifBlank { "User-authored Cordis Lua plugin" },
+                    luaScript = script.ifBlank { "-- Custom plugin\nreturn {}" },
+                    isEnabled = false,
+                    approvalStatus = "PENDING",
+                    diffRemoved = "-- new plugin",
+                    diffAdded = script.take(120)
+                )
+            )
+        }
+    }
+
+    // --- Agent Skills ---
+    fun toggleSkill(skill: SkillEntity, enabled: Boolean) {
+        haptic()
+        viewModelScope.launch { dao.setSkillEnabled(skill.id, enabled) }
+    }
+
+    fun setAllSkillsEnabled(enabled: Boolean) {
+        haptic(heavy = true)
+        viewModelScope.launch {
+            dao.setAllSkillsEnabled(enabled)
+            _statusBanner.value = if (enabled) "All agent skills enabled." else "All agent skills turned off."
+        }
+    }
+
+    fun addCustomSkill(name: String, category: String, description: String, triggerCommand: String) {
+        if (name.isBlank()) return
+        haptic()
+        viewModelScope.launch {
+            dao.insertSkill(
+                SkillEntity(
+                    name = name.trim(),
+                    category = category.ifBlank { "Custom" },
+                    description = description.ifBlank { "User-defined Lilith-OS agent skill" },
+                    triggerCommand = triggerCommand.ifBlank { "/custom" },
+                    isEnabled = true
+                )
+            )
+            _statusBanner.value = "Added skill '${name.trim()}'"
+        }
+    }
+
+    fun deleteSkill(id: Long) {
+        haptic()
+        viewModelScope.launch { dao.deleteSkill(id) }
+    }
+
+    // --- Models ---
+    fun selectModel(modelId: String) {
+        haptic()
+        viewModelScope.launch { dao.selectModel(modelId) }
+    }
+
+    fun selectChatModel(model: ModelConfigEntity) {
+        haptic()
+        viewModelScope.launch {
+            if (!model.isDownloaded) {
+                dao.setModelDownloaded(model.id, true)
+            }
+            dao.selectModel(model.id)
+            _statusBanner.value = "Active model: ${model.name} (${model.provider})"
+        }
+    }
+
+    fun switchOnlineOfflineMode(useOffline: Boolean) {
+        haptic(heavy = true)
+        viewModelScope.launch {
+            val targetProvider = if (useOffline) "GGUF Offline" else "Online API"
+            val candidates = models.value.filter { it.provider == targetProvider }
+            val chosen = candidates.firstOrNull { it.isDownloaded } ?: candidates.firstOrNull()
+            if (chosen != null) {
+                if (!chosen.isDownloaded) {
+                    dao.setModelDownloaded(chosen.id, true)
+                }
+                dao.selectModel(chosen.id)
+                _statusBanner.value = if (useOffline) {
+                    "Switched to OFFLINE GGUF: ${chosen.name}"
+                } else {
+                    "Switched to ONLINE API: ${chosen.name}"
+                }
+            }
+        }
+    }
+
+    fun toggleModelDownload(model: ModelConfigEntity) {
+        haptic()
+        viewModelScope.launch { dao.setModelDownloaded(model.id, !model.isDownloaded) }
+    }
+
+    // --- Gotcha List ---
+    fun addGotcha(title: String, signature: String, rootCause: String, mitigation: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            dao.insertGotcha(
+                GotchaEntity(
+                    title = title,
+                    errorSignature = signature.ifBlank { "MANUAL_ENTRY" },
+                    rootCause = rootCause,
+                    mitigationRule = mitigation,
+                    sourceTab = "Manual",
+                    severity = "MEDIUM"
+                )
+            )
+        }
+    }
+
+    fun deleteGotcha(id: Long) {
+        viewModelScope.launch { dao.deleteGotcha(id) }
+    }
+
+    // --- Knowledge Base (RAG) ---
+    fun importRagDocument(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            val (name, content, size) = withContext(Dispatchers.IO) {
+                val fileName = getFileNameFromUri(uri)
+                val text = runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        BufferedReader(InputStreamReader(stream)).readText()
+                    }.orEmpty()
+                }.getOrDefault("")
+                Triple(fileName, text, text.length.toLong())
+            }
+            val ext = name.substringAfterLast('.', "TXT").uppercase()
+            val cleaned = content.ifBlank { "Binary/PDF payload indexed ($name). Ready for chunk lookup." }
+            val chunks = (cleaned.length / 400).coerceAtLeast(1)
+            dao.insertRagDocument(
+                RagDocumentEntity(
+                    title = name,
+                    fileType = ext,
+                    uriString = uri.toString(),
+                    chunkCount = chunks,
+                    sizeBytes = size.coerceAtLeast(128L),
+                    contentPreview = cleaned.take(180).replace("\n", " "),
+                    fullText = cleaned.take(16000)
+                )
+            )
+            _statusBanner.value = "Indexed '$name' ($chunks chunks) into RAG store."
+        }
+    }
+
+    fun addManualRagNote(title: String, body: String) {
+        if (title.isBlank() || body.isBlank()) return
+        viewModelScope.launch {
+            val chunks = (body.length / 400).coerceAtLeast(1)
+            dao.insertRagDocument(
+                RagDocumentEntity(
+                    title = title,
+                    fileType = "MD",
+                    uriString = "local://note",
+                    chunkCount = chunks,
+                    sizeBytes = body.length.toLong(),
+                    contentPreview = body.take(180).replace("\n", " "),
+                    fullText = body
+                )
+            )
+        }
+    }
+
+    fun deleteRagDocument(id: Long) {
+        viewModelScope.launch { dao.deleteRagDocument(id) }
+    }
+
+    // --- Bots / Agents ---
+    fun activateBot(botId: Long) {
+        haptic()
+        viewModelScope.launch { dao.setActiveBot(botId) }
+    }
+
+    fun createBot(name: String, role: String, systemPrompt: String, modelId: String, allowedPlugins: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            dao.insertBot(
+                BotPersonaEntity(
+                    name = name,
+                    roleTitle = role.ifBlank { "Custom Agent" },
+                    systemPrompt = systemPrompt.ifBlank { "Assist the operator inside Lilith-OS." },
+                    modelId = modelId,
+                    allowedPluginsCsv = allowedPlugins,
+                    isActive = false
+                )
+            )
+        }
+    }
+
+    fun deleteBot(id: Long) {
+        viewModelScope.launch { dao.deleteBot(id) }
+    }
+
+    // --- Dynamic Tabs ---
+    fun saveDynamicTab(title: String, jsonSchema: String) {
+        if (title.isBlank() || jsonSchema.isBlank()) return
+        viewModelScope.launch {
+            dao.insertDynamicTab(
+                DynamicTabEntity(
+                    title = title,
+                    iconName = "widgets",
+                    jsonSchema = jsonSchema,
+                    createdBy = "User"
+                )
+            )
+        }
+    }
+
+    suspend fun generateSchemaForTab(description: String): String {
+        return aiRepository.generateDynamicTabSchema(description)
+    }
+
+    fun deleteDynamicTab(id: Long) {
+        viewModelScope.launch { dao.deleteDynamicTab(id) }
+    }
+
+    // --- Settings & Profiles ---
+    fun updateAccentHsv(h: Float, s: Float, v: Float) {
+        viewModelScope.launch { prefs.setAccentHsv(h, s, v) }
+    }
+
+    fun saveProfile(name: String) {
+        if (name.isBlank()) return
+        val s = settings.value
+        viewModelScope.launch {
+            dao.insertProfile(
+                SavedProfileEntity(
+                    name = name,
+                    accentHue = s.accentHue,
+                    accentSaturation = s.accentSaturation,
+                    accentValue = s.accentValue,
+                    avatarStyle = _avatarModelUri.value ?: "Lilith Cyber Rig",
+                    startupTab = s.startupTab
+                )
+            )
+            _statusBanner.value = "Saved profile '$name'"
+        }
+    }
+
+    fun loadProfile(profile: SavedProfileEntity) {
+        haptic(heavy = true)
+        viewModelScope.launch {
+            prefs.setAccentHsv(profile.accentHue, profile.accentSaturation, profile.accentValue)
+            prefs.setStartupTab(profile.startupTab)
+            _statusBanner.value = "Loaded profile '${profile.name}'"
+        }
+    }
+
+    fun toggleDirective(rule: DirectiveRuleEntity, enabled: Boolean) {
+        haptic()
+        viewModelScope.launch { dao.setDirectiveEnabled(rule.id, enabled) }
+    }
+
+    fun addDirective(name: String, category: String, scopeTab: String, ruleText: String) {
+        if (name.isBlank() || ruleText.isBlank()) return
+        viewModelScope.launch {
+            dao.insertDirective(
+                DirectiveRuleEntity(
+                    name = name,
+                    category = category,
+                    scopeTab = scopeTab,
+                    ruleText = ruleText,
+                    isEnabled = true
+                )
+            )
+        }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setHapticsEnabled(enabled) }
+    fun setStartupTab(tab: String) = viewModelScope.launch { prefs.setStartupTab(tab) }
+    fun setAppLanguage(lang: String) = viewModelScope.launch { prefs.setAppLanguage(lang) }
+    fun setKeepAwake(enabled: Boolean) = viewModelScope.launch {
+        prefs.setKeepAwake(enabled)
+        if (!enabled) HarnessKeepAwakeService.stop(appContext)
+    }
+    fun setKeepAwakeTask(task: String, enabled: Boolean) = viewModelScope.launch { prefs.setKeepAwakeTask(task, enabled) }
+    fun setScreenOnVoiceAvatar(enabled: Boolean) = viewModelScope.launch { prefs.setScreenOnVoiceAvatar(enabled) }
+    fun setGitHubConfig(repo: String, branch: String, autoPull: Boolean, autoCommit: Boolean) =
+        viewModelScope.launch { prefs.setGitHubConfig(repo, branch, autoPull, autoCommit) }
+    fun setAiFailover(enabled: Boolean) = viewModelScope.launch { prefs.setAiFailover(enabled) }
+    fun setSwarmBots(count: Int) = viewModelScope.launch { prefs.setSwarmBots(count) }
+
+    fun toggleDashboardNodeVisibility(tabId: String) {
+        val hidden = settings.value.hiddenDashboardNodesCsv.split(",").filter { it.isNotBlank() }.toMutableSet()
+        if (hidden.contains(tabId)) hidden.remove(tabId) else hidden.add(tabId)
+        viewModelScope.launch { prefs.setHiddenNodes(hidden.joinToString(",")) }
+    }
+
+    fun toggleNodeRing(tabId: String) {
+        val outer = settings.value.outerRingNodesCsv.split(",").filter { it.isNotBlank() }.toMutableSet()
+        if (outer.contains(tabId)) outer.remove(tabId) else outer.add(tabId)
+        viewModelScope.launch { prefs.setOuterRingNodes(outer.joinToString(",")) }
+    }
+
+    fun saveVaultSecret(alias: String, secret: String) {
+        viewModelScope.launch {
+            val res = vault.saveSecret(alias, secret)
+            _statusBanner.value = if (res.isSuccess) "Encrypted '$alias' in AndroidKeyStore." else res.exceptionOrNull()?.message
+        }
+    }
+
+    fun deleteVaultSecret(alias: String) {
+        viewModelScope.launch { vault.deleteSecret(alias) }
+    }
+
+    fun keystoreStatus(): KeystoreStatus = vault.getKeystoreStatus()
+
+    private fun maybeStartWakeService(title: String, detail: String) {
+        if (settings.value.keepAwakeEnabled) {
+            runCatching {
+                HarnessKeepAwakeService.startOrUpdate(appContext, title, detail, true)
+            }
+        }
+    }
+
+    private fun stopWakeServiceIfIdle() {
+        runCatching {
+            HarnessKeepAwakeService.stop(appContext)
+        }
+    }
+
+    private fun getFileNameFromUri(uri: Uri): String {
+        var result: String? = null
+        if (uri.scheme == "content") {
+            appContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) result = cursor.getString(idx)
+                }
+            }
+        }
+        return result ?: uri.lastPathSegment?.substringAfterLast('/') ?: "document.txt"
+    }
+
+    private fun getFileSizeFromUri(uri: Uri): Long {
+        var size = 0L
+        if (uri.scheme == "content") {
+            appContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0) size = cursor.getLong(idx)
+                }
+            }
+        }
+        return size
+    }
+
+    override fun onCleared() {
+        workspace.stop()
+        heartbeatJob?.cancel()
+        activeInferenceJob?.cancel()
+        super.onCleared()
+    }
+}

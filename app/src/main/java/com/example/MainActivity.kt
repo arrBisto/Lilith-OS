@@ -1,0 +1,395 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.HarnessViewModel
+import com.example.ui.model.AppScreen
+import com.example.ui.model.HarnessTab
+import com.example.ui.screens.AgentChatScreen
+import com.example.ui.screens.AiChatScreen
+import com.example.ui.screens.AvatarModeScreen
+import com.example.ui.screens.BotsAgentsScreen
+import com.example.ui.screens.DynamicTabsScreen
+import com.example.ui.screens.FirstRunSetupWizardScreen
+import com.example.ui.screens.GotchaListScreen
+import com.example.ui.screens.KnowledgeBaseScreen
+import com.example.ui.screens.ModelsScreen
+import com.example.ui.screens.PluginsScreen
+import com.example.ui.screens.ProjectsScreen
+import com.example.ui.screens.RadialDashboardScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SkillsScreen
+import com.example.ui.screens.SplashScreen
+import com.example.ui.screens.TerminalScreen
+import com.example.ui.screens.VoiceModeScreen
+import com.example.ui.theme.LilithOsTheme
+import com.example.ui.theme.OledBlack
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            val vm: HarnessViewModel = viewModel()
+            val settings by vm.settings.collectAsStateWithLifecycle()
+            val currentScreen by vm.currentScreen.collectAsStateWithLifecycle()
+            val telemetry by vm.telemetry.collectAsStateWithLifecycle()
+            val isBrainBusy by vm.isBrainBusy.collectAsStateWithLifecycle()
+            val brainStatus by vm.brainStatusLabel.collectAsStateWithLifecycle()
+            val statusBanner by vm.statusBanner.collectAsStateWithLifecycle()
+
+            val accentColor = remember(settings.accentHue, settings.accentSaturation, settings.accentValue) {
+                Color.hsv(
+                    settings.accentHue.coerceIn(0f, 360f),
+                    settings.accentSaturation.coerceIn(0f, 1f),
+                    settings.accentValue.coerceIn(0.3f, 1f)
+                )
+            }
+
+            val snackbarHostState = remember { SnackbarHostState() }
+            LaunchedEffect(statusBanner) {
+                val msg = statusBanner
+                if (!msg.isNullOrBlank()) {
+                    snackbarHostState.showSnackbar(msg)
+                    vm.clearBanner()
+                }
+            }
+
+            LilithOsTheme(accentColor = accentColor) {
+                Scaffold(
+                    containerColor = OledBlack,
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+                ) { _ ->
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        when (val screen = currentScreen) {
+                            AppScreen.Splash -> {
+                                SplashScreen(onFinished = vm::finishSplash)
+                            }
+
+                            AppScreen.SetupWizard -> {
+                                val wizardLogs by vm.wizardLogs.collectAsStateWithLifecycle()
+                                val wizardBusy by vm.wizardBusy.collectAsStateWithLifecycle()
+                                FirstRunSetupWizardScreen(
+                                    settings = settings,
+                                    telemetry = telemetry,
+                                    logs = wizardLogs,
+                                    isBusy = wizardBusy,
+                                    onSelectDistro = vm::selectProotDistro,
+                                    onMapFolder = vm::mapFolderUri,
+                                    onBootstrap = vm::runSetupBootstrap
+                                )
+                            }
+
+                            AppScreen.Dashboard -> {
+                                RadialDashboardScreen(
+                                    settings = settings,
+                                    telemetry = telemetry,
+                                    isBrainBusy = isBrainBusy,
+                                    brainStatusLabel = brainStatus,
+                                    onOpenTab = vm::openTab,
+                                    onTriggerSwarm = vm::triggerSwarmSimulation,
+                                    onTriggerWatchdogTest = vm::simulateWatchdogCrashTest,
+                                    onToggleNodeVisibility = vm::toggleDashboardNodeVisibility,
+                                    onToggleNodeRing = vm::toggleNodeRing,
+                                    onHapticTick = { vm.haptic(false) }
+                                )
+                            }
+
+                            is AppScreen.TabScreen -> {
+                                BackHandler { vm.navigateToDashboard() }
+                                when (screen.tab) {
+                                    HarnessTab.CHAT -> {
+                                        val messages by vm.chatMessages.collectAsStateWithLifecycle()
+                                        val streamingReply by vm.streamingReply.collectAsStateWithLifecycle()
+                                        val models by vm.models.collectAsStateWithLifecycle()
+                                        val pendingAttachments by vm.pendingAttachments.collectAsStateWithLifecycle()
+                                        val reasoningMode by vm.reasoningMode.collectAsStateWithLifecycle()
+                                        val includeRag by vm.includeRagContext.collectAsStateWithLifecycle()
+                                        AiChatScreen(
+                                            messages = messages,
+                                            streamingReply = streamingReply,
+                                            models = models,
+                                            pendingAttachments = pendingAttachments,
+                                            reasoningMode = reasoningMode,
+                                            includeRag = includeRag,
+                                            telemetry = telemetry,
+                                            isBrainBusy = isBrainBusy,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onSelectModel = vm::selectChatModel,
+                                            onSwitchOfflineOnline = vm::switchOnlineOfflineMode,
+                                            onCycleReasoningMode = vm::setReasoningMode,
+                                            onToggleRag = vm::toggleIncludeRag,
+                                            onAttachPhoto = vm::attachPhoto,
+                                            onAttachFile = vm::attachFile,
+                                            onRemoveAttachment = vm::removeAttachment,
+                                            onSendPrompt = vm::sendAgentPrompt,
+                                            onStopGeneration = vm::stopGeneration,
+                                            onRegenerateLast = vm::regenerateLastResponse,
+                                            onExportMessage = vm::exportMessageToWorkspace,
+                                            onClearChat = vm::clearChatHistory
+                                        )
+                                    }
+
+                                    HarnessTab.AGENT -> {
+                                        val messages by vm.chatMessages.collectAsStateWithLifecycle()
+                                        val streamingReply by vm.streamingReply.collectAsStateWithLifecycle()
+                                        val agentMode by vm.agentMode.collectAsStateWithLifecycle()
+                                        val bots by vm.bots.collectAsStateWithLifecycle()
+                                        AgentChatScreen(
+                                            messages = messages,
+                                            streamingReply = streamingReply,
+                                            agentMode = agentMode,
+                                            activeBot = bots.firstOrNull { it.isActive },
+                                            settings = settings,
+                                            telemetry = telemetry,
+                                            isBrainBusy = isBrainBusy,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onModeChange = vm::setAgentMode,
+                                            onSendPrompt = vm::sendAgentPrompt,
+                                            onUpdateScratchpad = vm::updateScratchpad,
+                                            onClearChat = vm::clearChatHistory,
+                                            onTriggerSwarm = vm::triggerSwarmSimulation
+                                        )
+                                    }
+
+                                    HarnessTab.VOICE -> {
+                                        val isListening by vm.isVoiceListening.collectAsStateWithLifecycle()
+                                        val amplitude by vm.voiceAmplitude.collectAsStateWithLifecycle()
+                                        val messages by vm.chatMessages.collectAsStateWithLifecycle()
+                                        VoiceModeScreen(
+                                            isListening = isListening,
+                                            amplitude = amplitude,
+                                            lastResponse = messages.lastOrNull { it.role == "assistant" }?.content,
+                                            screenOnEnabled = settings.screenOnVoiceAvatar,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onToggleMic = vm::toggleVoiceListening,
+                                            onSubmitUtterance = vm::submitVoiceUtterance
+                                        )
+                                    }
+
+                                    HarnessTab.AVATAR -> {
+                                        val avatarUri by vm.avatarModelUri.collectAsStateWithLifecycle()
+                                        val lipSync by vm.isAvatarLipSyncing.collectAsStateWithLifecycle()
+                                        val isOpenVoiceChat by vm.isOpenVoiceChat.collectAsStateWithLifecycle()
+                                        val isTtsSpeaking by vm.isAvatarTtsSpeaking.collectAsStateWithLifecycle()
+                                        val lastUserUtterance by vm.avatarLastUserUtterance.collectAsStateWithLifecycle()
+                                        val streamingReply by vm.streamingReply.collectAsStateWithLifecycle()
+                                        val messages by vm.chatMessages.collectAsStateWithLifecycle()
+                                        val latestSpeechTurn by vm.avatarSpeechTurn.collectAsStateWithLifecycle()
+                                        AvatarModeScreen(
+                                            avatarFileName = avatarUri,
+                                            isLipSyncing = lipSync,
+                                            isOpenVoiceChat = isOpenVoiceChat,
+                                            isTtsSpeaking = isTtsSpeaking,
+                                            lastUserUtterance = lastUserUtterance,
+                                            streamingReply = streamingReply,
+                                            latestReply = messages.lastOrNull { it.role == "assistant" }?.content,
+                                            latestSpeechTurn = latestSpeechTurn,
+                                            screenOnEnabled = settings.screenOnVoiceAvatar,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onPickAvatarUri = vm::setAvatarModelUri,
+                                            onToggleOpenVoiceChat = vm::setOpenVoiceChat,
+                                            onSetTtsSpeaking = vm::setAvatarTtsSpeaking,
+                                            onSubmitVoiceUtterance = vm::submitAvatarVoiceUtterance,
+                                            onConsumeSpeechTurn = vm::consumeAvatarSpeechTurn,
+                                            onTriggerLipSyncTest = vm::triggerAvatarLipSyncTest
+                                        )
+                                    }
+
+                                    HarnessTab.PROJECTS -> {
+                                        val files by vm.workspaceFiles.collectAsStateWithLifecycle()
+                                        val selectedFile by vm.selectedProjectFile.collectAsStateWithLifecycle()
+                                        val editorContent by vm.projectEditorContent.collectAsStateWithLifecycle()
+                                        val inotifyEvents by vm.inotifyEvents.collectAsStateWithLifecycle()
+                                        val githubFeed by vm.githubFeed.collectAsStateWithLifecycle()
+                                        ProjectsScreen(
+                                            files = files,
+                                            selectedFile = selectedFile,
+                                            editorContent = editorContent,
+                                            inotifyEvents = inotifyEvents,
+                                            githubFeed = githubFeed,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onSelectFile = vm::loadProjectFile,
+                                            onUpdateContent = vm::updateEditorDraft,
+                                            onSaveFile = vm::saveCurrentProjectFile,
+                                            onCreateFile = vm::createNewProjectFile,
+                                            onGenerateCiCd = vm::generateCiCdYaml,
+                                            onRefreshGitHub = vm::refreshGitHubFeed
+                                        )
+                                    }
+
+                                    HarnessTab.TERMINAL -> {
+                                        val lines by vm.terminalLines.collectAsStateWithLifecycle()
+                                        val netBlocked by vm.sandboxNetBlocked.collectAsStateWithLifecycle()
+                                        TerminalScreen(
+                                            lines = lines,
+                                            netBlocked = netBlocked,
+                                            distro = settings.prootDistro,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onToggleNet = vm::toggleSandboxNetwork,
+                                            onExecuteCommand = vm::executeTerminalCommand
+                                        )
+                                    }
+
+                                    HarnessTab.PLUGINS -> {
+                                        val plugins by vm.plugins.collectAsStateWithLifecycle()
+                                        PluginsScreen(
+                                            plugins = plugins,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onTogglePlugin = vm::togglePlugin,
+                                            onApprovePlugin = vm::approvePlugin,
+                                            onAddPlugin = vm::addCustomPlugin
+                                        )
+                                    }
+
+                                    HarnessTab.SKILLS -> {
+                                        val skills by vm.skills.collectAsStateWithLifecycle()
+                                        SkillsScreen(
+                                            skills = skills,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onToggleSkill = vm::toggleSkill,
+                                            onSetAllEnabled = vm::setAllSkillsEnabled,
+                                            onAddSkill = vm::addCustomSkill
+                                        )
+                                    }
+
+                                    HarnessTab.MODELS -> {
+                                        val models by vm.models.collectAsStateWithLifecycle()
+                                        ModelsScreen(
+                                            models = models,
+                                            telemetry = telemetry,
+                                            isBrainBusy = isBrainBusy,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onSelectModel = vm::selectModel,
+                                            onToggleDownload = vm::toggleModelDownload
+                                        )
+                                    }
+
+                                    HarnessTab.GOTCHA -> {
+                                        val gotchas by vm.gotchas.collectAsStateWithLifecycle()
+                                        GotchaListScreen(
+                                            gotchas = gotchas,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onAddGotcha = vm::addGotcha,
+                                            onDeleteGotcha = vm::deleteGotcha
+                                        )
+                                    }
+
+                                    HarnessTab.RAG -> {
+                                        val docs by vm.ragDocs.collectAsStateWithLifecycle()
+                                        KnowledgeBaseScreen(
+                                            docs = docs,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onImportDocument = vm::importRagDocument,
+                                            onAddManualNote = vm::addManualRagNote,
+                                            onDeleteDocument = vm::deleteRagDocument
+                                        )
+                                    }
+
+                                    HarnessTab.BOTS -> {
+                                        val bots by vm.bots.collectAsStateWithLifecycle()
+                                        BotsAgentsScreen(
+                                            bots = bots,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onActivateBot = vm::activateBot,
+                                            onCreateBot = vm::createBot,
+                                            onDeleteBot = vm::deleteBot
+                                        )
+                                    }
+
+                                    HarnessTab.DYNAMIC_TABS -> {
+                                        val dynamicTabs by vm.dynamicTabs.collectAsStateWithLifecycle()
+                                        DynamicTabsScreen(
+                                            tabs = dynamicTabs,
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onSaveDynamicTab = vm::saveDynamicTab,
+                                            onGenerateSchema = vm::generateSchemaForTab,
+                                            onDeleteDynamicTab = vm::deleteDynamicTab
+                                        )
+                                    }
+
+                                    HarnessTab.SETTINGS -> {
+                                        val profiles by vm.profiles.collectAsStateWithLifecycle()
+                                        val directives by vm.directives.collectAsStateWithLifecycle()
+                                        val models by vm.models.collectAsStateWithLifecycle()
+                                        val plugins by vm.plugins.collectAsStateWithLifecycle()
+                                        val vaultEntries by vm.vault.entries.collectAsStateWithLifecycle()
+                                        SettingsScreen(
+                                            settings = settings,
+                                            profiles = profiles,
+                                            directives = directives,
+                                            models = models,
+                                            plugins = plugins,
+                                            vaultEntries = vaultEntries,
+                                            keystoreStatus = vm.keystoreStatus(),
+                                            isBrainBusy = isBrainBusy,
+                                            isThermalThrottled = telemetry.isThermalThrottled,
+                                            onHomeClick = vm::navigateToDashboard,
+                                            onSetLanguage = vm::setAppLanguage,
+                                            onSetStartupTab = vm::setStartupTab,
+                                            onSetHaptics = vm::setHapticsEnabled,
+                                            onUpdateHsv = vm::updateAccentHsv,
+                                            onSaveProfile = vm::saveProfile,
+                                            onLoadProfile = vm::loadProfile,
+                                            onToggleDirective = vm::toggleDirective,
+                                            onAddDirective = vm::addDirective,
+                                            onSetGitHubConfig = vm::setGitHubConfig,
+                                            onSelectModel = vm::selectModel,
+                                            onSetAiFailover = vm::setAiFailover,
+                                            onSetSwarmBots = vm::setSwarmBots,
+                                            onSaveSecret = vm::saveVaultSecret,
+                                            onDeleteSecret = vm::deleteVaultSecret,
+                                            onToggleNodeVisibility = vm::toggleDashboardNodeVisibility,
+                                            onToggleNodeRing = vm::toggleNodeRing,
+                                            onMapFolder = vm::mapFolderUri,
+                                            onSetKeepAwake = vm::setKeepAwake,
+                                            onSetKeepAwakeTask = vm::setKeepAwakeTask,
+                                            onSetScreenOn = vm::setScreenOnVoiceAvatar
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Lilith-OS</string>
+    <string name="notification_channel_harness_name">Lilith-OS Harness Tasks</string>
+    <string name="notification_channel_harness_desc">Foreground wake lock and task progress notifications for Brain, Swarm, and Proot jobs.</string>
+    <string name="home_button_desc">Return to 3D Radial Dashboard</string>
+    <string name="wizard_title">LILITH-OS // HARNESS INITIALIZATION</string>
+    <string name="firebase_notice">AI inference is running in offline sample mode. Enable Firebase in AI Studio to connect Gemini via Firebase AI Logic.</string>
+</resources>
