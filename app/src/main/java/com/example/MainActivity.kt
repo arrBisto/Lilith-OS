@@ -351,6 +351,7 @@ class MainActivity : ComponentActivity() {
                                         val models by vm.models.collectAsStateWithLifecycle()
                                         val plugins by vm.plugins.collectAsStateWithLifecycle()
                                         val vaultEntries by vm.vault.entries.collectAsStateWithLifecycle()
+                                        val brainConnectionState by vm.brainConnectionState.collectAsStateWithLifecycle()
                                         SettingsScreen(
                                             settings = settings,
                                             profiles = profiles,
@@ -359,6 +360,7 @@ class MainActivity : ComponentActivity() {
                                             plugins = plugins,
                                             vaultEntries = vaultEntries,
                                             keystoreStatus = vm.keystoreStatus(),
+                                            brainConnectionState = brainConnectionState,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
                                             onHomeClick = vm::navigateToDashboard,
@@ -374,6 +376,10 @@ class MainActivity : ComponentActivity() {
                                             onSelectModel = vm::selectModel,
                                             onSetAiFailover = vm::setAiFailover,
                                             onSetSwarmBots = vm::setSwarmBots,
+                                            onSetSwarmMode = vm::setSwarmMode,
+                                            onSetSoulBanter = vm::setSoulBanter,
+                                            onSetBrainBridgeConfig = vm::setBrainBridgeConfig,
+                                            onPingBrainUds = vm::pingBrainUds,
                                             onSaveSecret = vm::saveVaultSecret,
                                             onDeleteSecret = vm::deleteVaultSecret,
                                             onToggleNodeVisibility = vm::toggleDashboardNodeVisibility,

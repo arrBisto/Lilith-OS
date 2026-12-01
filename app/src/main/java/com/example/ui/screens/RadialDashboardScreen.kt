@@ -274,7 +274,7 @@ fun RadialDashboardScreen(
             val density = LocalDensity.current
             val widthPx = with(density) { maxWidth.toPx() }
             val heightPx = with(density) { maxHeight.toPx() }
-            val minDim = minOf(widthPx, heightPx)
+            val minDim = minOf(widthPx, heightPx).coerceAtLeast(1f)
             val innerRadius = minDim * 0.275f
             val outerRadius = minDim * 0.44f
             val centerX = widthPx / 2f

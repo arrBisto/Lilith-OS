@@ -1,0 +1,268 @@
+package com.example.data.ai
+
+import android.content.Context
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
+import com.example.data.local.GotchaEntity
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
+import java.io.IOException
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+
+class BrainUdsUnavailableException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+data class BrainHarnessHooks(
+    val onTaskSignal: (signal: String, detail: String) -> Unit,
+    val onVaultRequest: suspend (alias: String) -> String?,
+    val onDynamicTabSchema: (title: String, schemaJson: String) -> Unit,
+    val onScratchpadUpdate: (text: String) -> Unit,
+    val onGotchaRecord: (GotchaEntity) -> Unit
+)
+
+/**
+ * Dedicated Android LocalSocket (Unix Domain Socket) bridge for the separate C++17/20 Brain repo.
+ * Uses newline-delimited JSON (NDJSON) matching app/src/main/cpp/README_BRAIN_BRIDGE.md.
+ */
+class UnixDomainBrainClient(private val context: Context) {
+    private val moshi: Moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+
+    private val inferAdapter = moshi.adapter(BrainInferRequestEnvelope::class.java)
+    private val simpleAdapter = moshi.adapter(BrainSimpleOutbound::class.java)
+    private val inboundAdapter = moshi.adapter(BrainInboundEvent::class.java)
+
+    private val _connectionState = MutableStateFlow(BrainConnectionState())
+    val connectionState: StateFlow<BrainConnectionState> = _connectionState.asStateFlow()
+
+    @Volatile
+    private var activeSocket: LocalSocket? = null
+
+    private fun openSocket(socketName: String, timeoutMs: Int): LocalSocket {
+        val cleanName = socketName.trim().ifBlank { "lilith_brain_uds" }.removePrefix("@")
+        val abstractError: Throwable? = try {
+            val sock = LocalSocket(LocalSocket.SOCKET_STREAM)
+            sock.soTimeout = timeoutMs
+            sock.connect(LocalSocketAddress(cleanName, LocalSocketAddress.Namespace.ABSTRACT))
+            return sock
+        } catch (t: Throwable) {
+            t
+        }
+
+        val fsFile = File(context.filesDir, if (cleanName.endsWith(".sock")) cleanName else "$cleanName.sock")
+        if (fsFile.exists()) {
+            val sock = LocalSocket(LocalSocket.SOCKET_STREAM)
+            sock.soTimeout = timeoutMs
+            sock.connect(LocalSocketAddress(fsFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+            return sock
+        }
+        throw BrainUdsUnavailableException(
+            "No C++ Brain listening on @$cleanName or ${fsFile.name}",
+            abstractError
+        )
+    }
+
+    suspend fun ping(socketName: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanName = socketName.trim().ifBlank { "lilith_brain_uds" }
+        try {
+            openSocket(cleanName, timeoutMs = 600).use { sock ->
+                val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+                val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
+                writer.write(simpleAdapter.toJson(BrainSimpleOutbound(type = "PING")))
+                writer.newLine()
+                writer.flush()
+
+                val line = reader.readLine()
+                val event = line?.let { runCatching { inboundAdapter.fromJson(it) }.getOrNull() }
+                if (event?.type == "PONG") {
+                    _connectionState.value = BrainConnectionState(
+                        status = BrainLinkStatus.CONNECTED,
+                        transport = "UDS (@$cleanName)",
+                        engineBanner = "Connected: ${event.engine ?: "C++ Brain"} v${event.version ?: "1.0"}",
+                        lastHeartbeatMs = System.currentTimeMillis(),
+                        lastSignal = "PONG"
+                    )
+                    true
+                } else {
+                    false
+                }
+            }
+        } catch (t: Throwable) {
+            _connectionState.value = BrainConnectionState(
+                status = BrainLinkStatus.STANDBY,
+                transport = "UDS (@$cleanName)",
+                engineBanner = "Standby: No C++ Brain UDS listener yet (${t.message ?: "offline"})",
+                lastHeartbeatMs = _connectionState.value.lastHeartbeatMs,
+                lastSignal = "STANDBY"
+            )
+            false
+        }
+    }
+
+    fun streamInference(
+        socketName: String,
+        envelope: BrainInferRequestEnvelope,
+        hooks: BrainHarnessHooks
+    ): Flow<String> = flow {
+        val cleanName = socketName.trim().ifBlank { "lilith_brain_uds" }
+        val sock = try {
+            openSocket(cleanName, timeoutMs = 15_000)
+        } catch (t: Throwable) {
+            _connectionState.value = _connectionState.value.copy(
+                status = BrainLinkStatus.STANDBY,
+                transport = "UDS (@$cleanName)",
+                engineBanner = "Standby: UDS Brain offline — fallback sample active"
+            )
+            throw if (t is BrainUdsUnavailableException) t else BrainUdsUnavailableException("UDS connect failed", t)
+        }
+
+        activeSocket = sock
+        try {
+            val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+            val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
+
+            writer.write(inferAdapter.toJson(envelope))
+            writer.newLine()
+            writer.flush()
+
+            val accumulated = StringBuilder()
+            _connectionState.value = _connectionState.value.copy(
+                status = BrainLinkStatus.STREAMING,
+                transport = "UDS (@$cleanName)",
+                engineBanner = "Streaming from C++ Brain UDS",
+                lastHeartbeatMs = System.currentTimeMillis(),
+                lastSignal = "TASK_STARTED"
+            )
+
+            while (true) {
+                val rawLine = reader.readLine() ?: break
+                if (rawLine.isBlank()) continue
+                val event = runCatching { inboundAdapter.fromJson(rawLine) }.getOrNull() ?: continue
+
+                when (event.type) {
+                    "TASK_STARTED" -> {
+                        val detail = event.detail ?: "C++ Brain started task"
+                        _connectionState.value = _connectionState.value.copy(
+                            status = BrainLinkStatus.STREAMING,
+                            lastHeartbeatMs = System.currentTimeMillis(),
+                            lastSignal = "TASK_STARTED"
+                        )
+                        hooks.onTaskSignal("TASK_STARTED", detail)
+                    }
+
+                    "TASK_HEARTBEAT" -> {
+                        val detail = event.detail ?: "HEARTBEAT_OK"
+                        _connectionState.value = _connectionState.value.copy(
+                            lastHeartbeatMs = System.currentTimeMillis(),
+                            lastSignal = "TASK_HEARTBEAT"
+                        )
+                        hooks.onTaskSignal("TASK_HEARTBEAT", detail)
+                    }
+
+                    "TOKEN_DELTA" -> {
+                        val delta = event.delta.orEmpty()
+                        if (delta.isNotEmpty()) {
+                            accumulated.append(delta)
+                            emit(accumulated.toString())
+                        }
+                    }
+
+                    "VAULT_SECRET_REQUEST" -> {
+                        val alias = event.alias.orEmpty()
+                        val secret = if (alias.isNotBlank()) hooks.onVaultRequest(alias) else null
+                        val reply = BrainSimpleOutbound(
+                            type = "VAULT_SECRET_RESPONSE",
+                            requestId = envelope.requestId,
+                            alias = alias,
+                            secret = secret,
+                            found = !secret.isNullOrEmpty()
+                        )
+                        writer.write(simpleAdapter.toJson(reply))
+                        writer.newLine()
+                        writer.flush()
+                    }
+
+                    "DYNAMIC_TAB_SCHEMA" -> {
+                        val title = event.title?.ifBlank { null } ?: "Brain Panel"
+                        val schema = event.schemaJson.orEmpty()
+                        if (schema.isNotBlank()) {
+                            hooks.onDynamicTabSchema(title, schema)
+                        }
+                    }
+
+                    "SCRATCHPAD_UPDATE" -> {
+                        val text = event.text.orEmpty()
+                        if (text.isNotBlank()) {
+                            hooks.onScratchpadUpdate(text)
+                        }
+                    }
+
+                    "GOTCHA_RECORD" -> {
+                        hooks.onGotchaRecord(
+                            GotchaEntity(
+                                title = event.title ?: "C++ Brain Gotcha",
+                                errorSignature = event.errorSignature ?: "BRAIN_LOOP_BREAKER",
+                                rootCause = event.rootCause ?: "Captured via UDS Brain event",
+                                mitigationRule = event.mitigationRule ?: "Review Gotcha entry",
+                                sourceTab = "C++ Brain",
+                                severity = event.severity ?: "HIGH"
+                            )
+                        )
+                    }
+
+                    "TASK_COMPLETED" -> {
+                        _connectionState.value = _connectionState.value.copy(
+                            status = BrainLinkStatus.CONNECTED,
+                            lastHeartbeatMs = System.currentTimeMillis(),
+                            lastSignal = "TASK_COMPLETED"
+                        )
+                        hooks.onTaskSignal("TASK_COMPLETED", event.detail ?: "Completed")
+                        break
+                    }
+
+                    "TASK_FAILED" -> {
+                        val err = event.error ?: "C++ Brain reported TASK_FAILED"
+                        _connectionState.value = _connectionState.value.copy(
+                            status = BrainLinkStatus.FAILED,
+                            lastHeartbeatMs = System.currentTimeMillis(),
+                            lastSignal = "TASK_FAILED"
+                        )
+                        hooks.onTaskSignal("TASK_FAILED", err)
+                        throw IOException(err)
+                    }
+                }
+            }
+        } finally {
+            activeSocket = null
+            runCatching { sock.close() }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    fun cancelActiveTask(socketName: String, requestId: String? = null) {
+        val sock = activeSocket ?: return
+        runCatching {
+            val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+            writer.write(simpleAdapter.toJson(BrainSimpleOutbound(type = "CANCEL_TASK", requestId = requestId)))
+            writer.newLine()
+            writer.flush()
+        }
+        runCatching { sock.close() }
+        _connectionState.value = _connectionState.value.copy(
+            status = BrainLinkStatus.STANDBY,
+            transport = "UDS (@$socketName)",
+            lastSignal = "CANCELLED"
+        )
+    }
+}

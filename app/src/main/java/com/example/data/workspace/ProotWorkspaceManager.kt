@@ -2,10 +2,14 @@ package com.example.data.workspace
 
 import android.content.Context
 import android.os.FileObserver
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -18,7 +22,9 @@ data class WorkspaceFileNode(
 )
 
 class ProotWorkspaceManager(context: Context) {
-    val rootDir: File = File(context.filesDir, "lilith_workspace").apply { mkdirs() }
+    private val appContext: Context = context.applicationContext
+    val rootDir: File by lazy { File(appContext.filesDir, "lilith_workspace").apply { mkdirs() } }
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _files = MutableStateFlow<List<WorkspaceFileNode>>(emptyList())
     val files: StateFlow<List<WorkspaceFileNode>> = _files.asStateFlow()
@@ -30,9 +36,11 @@ class ProotWorkspaceManager(context: Context) {
     private var observer: FileObserver? = null
 
     init {
-        ensureSeedWorkspaceFiles()
-        refreshTree()
-        startInotifyWatcher()
+        ioScope.launch {
+            ensureSeedWorkspaceFiles()
+            refreshTree()
+            startInotifyWatcher()
+        }
     }
 
     private fun ensureSeedWorkspaceFiles() {
@@ -198,5 +206,6 @@ class ProotWorkspaceManager(context: Context) {
 
     fun stop() {
         observer?.stopWatching()
+        ioScope.cancel()
     }
 }

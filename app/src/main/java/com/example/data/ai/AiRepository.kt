@@ -30,7 +30,12 @@ data class AiRequestContext(
     val ragDocs: List<RagDocumentEntity>,
     val gotchas: List<GotchaEntity>,
     val modelId: String,
-    val thermalThrottled: Boolean
+    val thermalThrottled: Boolean,
+    val scratchpad: String = "",
+    val swarmMode: String = "Hybrid",
+    val soulBanterEnabled: Boolean = false,
+    val udsBridgeEnabled: Boolean = true,
+    val udsSocketName: String = "lilith_brain_uds"
 )
 
 interface AiRepository {
@@ -40,8 +45,73 @@ interface AiRepository {
 }
 
 /**
- * Sample offline implementation used when Firebase AI Logic is not enabled.
- * Clearly labels every output as a sample response and surfaces the Firebase requirement.
+ * Primary Harness Brain Router:
+ * Attempts the live C++ Brain Unix Domain Socket entry point first when enabled,
+ * and falls back cleanly to OfflineSampleAiRepository if no C++ daemon is listening yet.
+ */
+class HybridBrainAiRepository(
+    private val udsClient: UnixDomainBrainClient,
+    private val hooksProvider: () -> BrainHarnessHooks,
+    private val fallbackSampleRepo: OfflineSampleAiRepository = OfflineSampleAiRepository()
+) : AiRepository {
+    override val isFirebaseConnected: Boolean = false
+
+    override fun streamReply(context: AiRequestContext): Flow<String> = flow {
+        if (context.udsBridgeEnabled) {
+            val requestEnvelope = BrainInferRequestEnvelope(
+                requestId = "req_${System.nanoTime()}",
+                prompt = context.prompt,
+                mode = context.mode,
+                reasoningMode = context.reasoningMode,
+                modelId = context.modelId,
+                swarmMode = context.swarmMode,
+                soulBanterEnabled = context.soulBanterEnabled,
+                thermalThrottled = context.thermalThrottled,
+                activeBotName = context.activeBot?.name ?: "Lilith Core",
+                activeBotPrompt = context.activeBot?.systemPrompt.orEmpty(),
+                activeDirectives = context.activeDirectives.map { "${it.name}: ${it.ruleText}" },
+                activeSkills = context.activeSkills.map {
+                    BrainSkillPayload(it.name, it.triggerCommand, it.category)
+                },
+                ragSnippets = if (context.includeRag) {
+                    context.ragDocs.take(4).map { "[${it.title}] ${it.contentPreview}" }
+                } else emptyList(),
+                gotchas = context.gotchas.take(5).map {
+                    BrainGotchaPayload(it.id, it.title, it.errorSignature, it.mitigationRule)
+                },
+                attachments = context.attachments.map {
+                    BrainAttachmentPayload(it.displayName, it.isImage, it.sizeBytes, it.textSnippet)
+                },
+                scratchpad = context.scratchpad
+            )
+
+            var streamedFromCppBrain = false
+            try {
+                udsClient.streamInference(
+                    socketName = context.udsSocketName,
+                    envelope = requestEnvelope,
+                    hooks = hooksProvider()
+                ).collect { chunk ->
+                    streamedFromCppBrain = true
+                    emit(chunk)
+                }
+                if (streamedFromCppBrain) return@flow
+            } catch (_: BrainUdsUnavailableException) {
+                // No external C++ Brain UDS listener yet -> fall through cleanly to sample engine
+            }
+        }
+
+        fallbackSampleRepo.streamReply(context).collect { emit(it) }
+    }
+
+    override suspend fun generateDynamicTabSchema(description: String): String {
+        return fallbackSampleRepo.generateDynamicTabSchema(description)
+    }
+}
+
+/**
+ * Sample offline implementation used when Firebase AI Logic and external C++ Brain UDS are not connected.
+ * Clearly labels every output as a sample response and surfaces the connection notice.
  */
 class OfflineSampleAiRepository : AiRepository {
     override val isFirebaseConnected: Boolean = false

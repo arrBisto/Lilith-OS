@@ -4,10 +4,13 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.security.KeyStore
@@ -30,15 +33,20 @@ data class KeystoreStatus(
 )
 
 class KeystoreVaultManager(context: Context) {
-    private val prefs = context.getSharedPreferences("lilith_keystore_vault", Context.MODE_PRIVATE)
+    private val prefs by lazy {
+        context.applicationContext.getSharedPreferences("lilith_keystore_vault", Context.MODE_PRIVATE)
+    }
     private val keyAlias = "lilith_os_vault_aes256"
     private val androidKeyStore = "AndroidKeyStore"
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _entries = MutableStateFlow<List<VaultSecretEntry>>(emptyList())
     val entries: StateFlow<List<VaultSecretEntry>> = _entries.asStateFlow()
 
     init {
-        refreshEntries()
+        ioScope.launch {
+            refreshEntries()
+        }
     }
 
     private fun getOrCreateAesKey(): SecretKey {

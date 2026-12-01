@@ -10,8 +10,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiRepository
 import com.example.data.ai.AiRequestContext
+import com.example.data.ai.BrainConnectionState
+import com.example.data.ai.BrainHarnessHooks
 import com.example.data.ai.ChatAttachment
-import com.example.data.ai.OfflineSampleAiRepository
+import com.example.data.ai.HybridBrainAiRepository
+import com.example.data.ai.UnixDomainBrainClient
 import com.example.data.github.GitHubCommitWrapper
 import com.example.data.github.GitHubRepoResponse
 import com.example.data.github.GitHubRepository
@@ -82,7 +85,9 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     val workspace = ProotWorkspaceManager(appContext)
     private val githubRepo = GitHubRepository()
     private val telemetryMonitor = SystemTelemetryMonitor(appContext)
-    val aiRepository: AiRepository = OfflineSampleAiRepository()
+    private val udsBrainClient = UnixDomainBrainClient(appContext)
+    val brainConnectionState: StateFlow<BrainConnectionState> = udsBrainClient.connectionState
+    val aiRepository: AiRepository = HybridBrainAiRepository(udsBrainClient, ::buildBrainHooks)
 
     val settings: StateFlow<HarnessSettingsState> = prefs.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HarnessSettingsState())
@@ -123,7 +128,18 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val _currentScreen = MutableStateFlow<AppScreen>(AppScreen.Splash)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
 
-    private val _telemetry = MutableStateFlow(telemetryMonitor.readTelemetry())
+    private val _telemetry = MutableStateFlow(
+        DeviceTelemetry(
+            batteryPercent = 100,
+            batteryTempCelsius = 30.0f,
+            isCharging = false,
+            thermalStatusLabel = "NOMINAL",
+            isThermalThrottled = false,
+            manufacturer = android.os.Build.MANUFACTURER.orEmpty().ifBlank { "Android" },
+            oemKillerDetected = false,
+            oemGuideSteps = emptyList()
+        )
+    )
     val telemetry: StateFlow<DeviceTelemetry> = _telemetry.asStateFlow()
 
     private val _isBrainBusy = MutableStateFlow(false)
@@ -212,9 +228,9 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun ensureDefaultSkillsSeeded() {
-        viewModelScope.launch {
-            val existing = skills.first()
-            if (existing.isEmpty()) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = dao.countSkills()
+            if (count == 0) {
                 val defaults = listOf(
                     SkillEntity(
                         name = "Reverse Engineer Anything (REA)",
@@ -309,13 +325,15 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                     )
                 )
                 defaults.forEach { dao.insertSkill(it) }
+            } else if (count > 13) {
+                dao.deduplicateSkillsByName()
             }
         }
     }
 
     private fun ensureExtraModelsSeeded() {
-        viewModelScope.launch {
-            val existing = models.first()
+        viewModelScope.launch(Dispatchers.IO) {
+            val existingIds = dao.getAllModelIds().toSet()
             val extras = listOf(
                 ModelConfigEntity(
                     id = "gemini-3.5-flash-lite",
@@ -339,7 +357,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
             for (m in extras) {
-                if (existing.none { it.id == m.id }) {
+                if (!existingIds.contains(m.id)) {
                     dao.insertModel(m)
                 }
             }
@@ -349,15 +367,21 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private fun refreshTelemetryLoop() {
         viewModelScope.launch {
             while (true) {
-                _telemetry.value = telemetryMonitor.readTelemetry()
+                _telemetry.value = withContext(Dispatchers.IO) {
+                    telemetryMonitor.readTelemetry()
+                }
                 delay(5000L)
             }
         }
     }
 
     fun finishSplash() {
+        if (_currentScreen.value != AppScreen.Splash) return
         viewModelScope.launch {
-            val current = prefs.settingsFlow.first()
+            val current = runCatching {
+                withContext(Dispatchers.IO) { prefs.settingsFlow.first() }
+            }.getOrDefault(HarnessSettingsState())
+            if (_currentScreen.value != AppScreen.Splash) return@launch
             if (!current.setupCompleted) {
                 _currentScreen.value = AppScreen.SetupWizard
             } else {
@@ -519,6 +543,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     fun stopGeneration() {
         haptic(heavy = true)
+        udsBrainClient.cancelActiveTask(settings.value.udsSocketName)
         activeInferenceJob?.cancel()
         activeInferenceJob = null
         _streamingReply.value = ""
@@ -597,6 +622,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
         val activeBot = bots.value.firstOrNull { it.isActive }
         val activeModel = models.value.firstOrNull { it.isSelected }?.id ?: "gemini-3.8-flash"
+        val currentSettings = settings.value
         val reqContext = AiRequestContext(
             prompt = prompt,
             mode = mode,
@@ -609,7 +635,12 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             ragDocs = ragDocs.value,
             gotchas = gotchas.value,
             modelId = activeModel,
-            thermalThrottled = _telemetry.value.isThermalThrottled
+            thermalThrottled = _telemetry.value.isThermalThrottled,
+            scratchpad = currentSettings.activeScratchpad,
+            swarmMode = currentSettings.swarmMode,
+            soulBanterEnabled = currentSettings.soulBanterEnabled,
+            udsBridgeEnabled = currentSettings.udsBridgeEnabled,
+            udsSocketName = currentSettings.udsSocketName
         )
 
         var latestText = ""
@@ -1232,6 +1263,61 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { prefs.setGitHubConfig(repo, branch, autoPull, autoCommit) }
     fun setAiFailover(enabled: Boolean) = viewModelScope.launch { prefs.setAiFailover(enabled) }
     fun setSwarmBots(count: Int) = viewModelScope.launch { prefs.setSwarmBots(count) }
+    fun setSwarmMode(mode: String) {
+        haptic()
+        viewModelScope.launch { prefs.setSwarmMode(mode) }
+    }
+    fun setSoulBanter(enabled: Boolean) {
+        haptic()
+        viewModelScope.launch { prefs.setSoulBanter(enabled) }
+    }
+    fun setBrainBridgeConfig(enabled: Boolean, socketName: String) {
+        haptic()
+        viewModelScope.launch {
+            prefs.setBrainBridgeConfig(enabled, socketName)
+            _statusBanner.value = "Brain UDS endpoint updated: @$socketName"
+        }
+    }
+    fun pingBrainUds() {
+        haptic()
+        viewModelScope.launch {
+            val ok = udsBrainClient.ping(settings.value.udsSocketName)
+            _statusBanner.value = if (ok) {
+                "C++ Brain UDS connected on @${settings.value.udsSocketName}"
+            } else {
+                "No C++ Brain listening on @${settings.value.udsSocketName} (standby mode)"
+            }
+        }
+    }
+
+    private fun buildBrainHooks(): BrainHarnessHooks {
+        return BrainHarnessHooks(
+            onTaskSignal = { signal, detail ->
+                _brainStatusLabel.value = "$signal // $detail".take(64)
+            },
+            onVaultRequest = { alias ->
+                vault.decryptSecret(alias)
+            },
+            onDynamicTabSchema = { title, schemaJson ->
+                viewModelScope.launch {
+                    dao.insertDynamicTab(
+                        DynamicTabEntity(
+                            title = title,
+                            iconName = "widgets",
+                            jsonSchema = schemaJson,
+                            createdBy = "C++ Brain (ctx.tab)"
+                        )
+                    )
+                }
+            },
+            onScratchpadUpdate = { text ->
+                viewModelScope.launch { prefs.setScratchpad(text) }
+            },
+            onGotchaRecord = { gotcha ->
+                viewModelScope.launch { dao.insertGotcha(gotcha) }
+            }
+        )
+    }
 
     fun toggleDashboardNodeVisibility(tabId: String) {
         val hidden = settings.value.hiddenDashboardNodesCsv.split(",").filter { it.isNotBlank() }.toMutableSet()

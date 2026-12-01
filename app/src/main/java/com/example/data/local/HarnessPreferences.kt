@@ -40,7 +40,11 @@ data class HarnessSettingsState(
     val swarmDefaultBots: Int = 3,
     val hiddenDashboardNodesCsv: String = "",
     val outerRingNodesCsv: String = "Gotcha,RAG,Bots,DynamicTabs,Settings,Models",
-    val activeScratchpad: String = "Brain Shared Scratchpad:\n• Proot Kali sandbox verified (no-net)\n• REA & Craft Anything Lua bridges ready\n• Watchdog heartbeat nominal"
+    val activeScratchpad: String = "Brain Shared Scratchpad:\n• Proot Kali sandbox verified (no-net)\n• REA & Craft Anything Lua bridges ready\n• Watchdog heartbeat nominal",
+    val udsBridgeEnabled: Boolean = true,
+    val udsSocketName: String = "lilith_brain_uds",
+    val swarmMode: String = "Hybrid",
+    val soulBanterEnabled: Boolean = false
 )
 
 class HarnessPreferences(private val context: Context) {
@@ -71,6 +75,10 @@ class HarnessPreferences(private val context: Context) {
         val HIDDEN_NODES = stringPreferencesKey("hidden_nodes")
         val OUTER_RING_NODES = stringPreferencesKey("outer_ring_nodes")
         val SCRATCHPAD = stringPreferencesKey("active_scratchpad")
+        val UDS_BRIDGE_ENABLED = booleanPreferencesKey("uds_bridge_enabled")
+        val UDS_SOCKET_NAME = stringPreferencesKey("uds_socket_name")
+        val SWARM_MODE = stringPreferencesKey("swarm_mode")
+        val SOUL_BANTER = booleanPreferencesKey("soul_banter")
     }
 
     val settingsFlow: Flow<HarnessSettingsState> = context.lilithDataStore.data.map { prefs ->
@@ -101,7 +109,11 @@ class HarnessPreferences(private val context: Context) {
             hiddenDashboardNodesCsv = prefs[Keys.HIDDEN_NODES] ?: "",
             outerRingNodesCsv = prefs[Keys.OUTER_RING_NODES] ?: "Gotcha,RAG,Bots,DynamicTabs,Settings,Models",
             activeScratchpad = prefs[Keys.SCRATCHPAD]
-                ?: "Brain Shared Scratchpad:\n• Proot Kali sandbox verified (no-net)\n• REA & Craft Anything Lua bridges ready\n• Watchdog heartbeat nominal"
+                ?: "Brain Shared Scratchpad:\n• Proot Kali sandbox verified (no-net)\n• REA & Craft Anything Lua bridges ready\n• Watchdog heartbeat nominal",
+            udsBridgeEnabled = prefs[Keys.UDS_BRIDGE_ENABLED] ?: true,
+            udsSocketName = prefs[Keys.UDS_SOCKET_NAME] ?: "lilith_brain_uds",
+            swarmMode = prefs[Keys.SWARM_MODE] ?: "Hybrid",
+            soulBanterEnabled = prefs[Keys.SOUL_BANTER] ?: false
         )
     }
 
@@ -143,4 +155,10 @@ class HarnessPreferences(private val context: Context) {
     suspend fun setHiddenNodes(csv: String) = update { it[Keys.HIDDEN_NODES] = csv }
     suspend fun setOuterRingNodes(csv: String) = update { it[Keys.OUTER_RING_NODES] = csv }
     suspend fun setScratchpad(text: String) = update { it[Keys.SCRATCHPAD] = text }
+    suspend fun setBrainBridgeConfig(enabled: Boolean, socketName: String) = update {
+        it[Keys.UDS_BRIDGE_ENABLED] = enabled
+        it[Keys.UDS_SOCKET_NAME] = socketName.trim().ifBlank { "lilith_brain_uds" }
+    }
+    suspend fun setSwarmMode(mode: String) = update { it[Keys.SWARM_MODE] = mode }
+    suspend fun setSoulBanter(enabled: Boolean) = update { it[Keys.SOUL_BANTER] = enabled }
 }

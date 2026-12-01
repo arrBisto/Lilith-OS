@@ -111,6 +111,9 @@ interface HarnessDao {
     @Query("SELECT * FROM model_configs ORDER BY provider ASC, name ASC")
     fun observeModels(): Flow<List<ModelConfigEntity>>
 
+    @Query("SELECT id FROM model_configs")
+    suspend fun getAllModelIds(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertModel(model: ModelConfigEntity)
 
@@ -123,6 +126,12 @@ interface HarnessDao {
     // Agent Skills
     @Query("SELECT * FROM agent_skills ORDER BY category ASC, id ASC")
     fun observeSkills(): Flow<List<SkillEntity>>
+
+    @Query("SELECT COUNT(*) FROM agent_skills")
+    suspend fun countSkills(): Int
+
+    @Query("DELETE FROM agent_skills WHERE id NOT IN (SELECT MIN(id) FROM agent_skills GROUP BY name)")
+    suspend fun deduplicateSkillsByName()
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSkill(skill: SkillEntity): Long

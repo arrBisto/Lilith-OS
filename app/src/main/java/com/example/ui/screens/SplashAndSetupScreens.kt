@@ -94,16 +94,24 @@ fun SplashScreen(
         label = "pulse"
     )
 
+    var finishedTriggered by remember { mutableStateOf(false) }
+    val triggerFinish = {
+        if (!finishedTriggered) {
+            finishedTriggered = true
+            onFinished()
+        }
+    }
+
     LaunchedEffect(Unit) {
         delay(1750L)
-        onFinished()
+        triggerFinish()
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(OledBlack)
-            .clickable { onFinished() }
+            .clickable { triggerFinish() }
     ) {
         Image(
             painter = painterResource(id = R.drawable.lilith_splash),
@@ -217,7 +225,8 @@ fun FirstRunSetupWizardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 640.dp)
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .testTag("wizard_list"),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {

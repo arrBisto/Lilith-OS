@@ -73,6 +73,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.example.data.ai.BrainConnectionState
+import com.example.data.ai.BrainLinkStatus
 import com.example.data.local.DirectiveRuleEntity
 import com.example.data.local.HarnessSettingsState
 import com.example.data.local.KeystoreStatus
@@ -101,6 +105,7 @@ fun SettingsScreen(
     plugins: List<PluginEntity>,
     vaultEntries: List<VaultSecretEntry>,
     keystoreStatus: KeystoreStatus,
+    brainConnectionState: BrainConnectionState,
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
     onHomeClick: () -> Unit,
@@ -116,6 +121,10 @@ fun SettingsScreen(
     onSelectModel: (String) -> Unit,
     onSetAiFailover: (Boolean) -> Unit,
     onSetSwarmBots: (Int) -> Unit,
+    onSetSwarmMode: (String) -> Unit,
+    onSetSoulBanter: (Boolean) -> Unit,
+    onSetBrainBridgeConfig: (Boolean, String) -> Unit,
+    onPingBrainUds: () -> Unit,
     onSaveSecret: (String, String) -> Unit,
     onDeleteSecret: (String) -> Unit,
     onToggleNodeVisibility: (String) -> Unit,
@@ -326,6 +335,76 @@ fun SettingsScreen(
                         }
 
                         "AI & Brain" -> {
+                            Text("C++ Brain Entry Point (UDS / NDJSON)", style = MaterialTheme.typography.labelSmall, color = accent)
+                            Surface(
+                                color = CyberSurfaceElevated,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (brainConnectionState.status == BrainLinkStatus.CONNECTED ||
+                                        brainConnectionState.status == BrainLinkStatus.STREAMING
+                                    ) accent else MaterialTheme.colorScheme.outline
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "${brainConnectionState.status.name} • ${brainConnectionState.transport}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = accent
+                                    )
+                                    Text(
+                                        text = brainConnectionState.engineBanner,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            var socketDraft by remember(settings.udsSocketName) { mutableStateOf(settings.udsSocketName) }
+                            SettingSwitchRow("Enable C++ Brain UDS Bridge", settings.udsBridgeEnabled, accent) {
+                                onSetBrainBridgeConfig(it, socketDraft)
+                            }
+                            OutlinedTextField(
+                                value = socketDraft,
+                                onValueChange = { socketDraft = it },
+                                label = { Text("UDS Socket Name (abstract or .sock)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("uds_socket_input")
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { onSetBrainBridgeConfig(settings.udsBridgeEnabled, socketDraft) },
+                                    border = BorderStroke(1.dp, accent),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Save Socket", color = accent)
+                                }
+                                Button(
+                                    onClick = onPingBrainUds,
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
+                                    modifier = Modifier.weight(1f).testTag("ping_brain_uds_button")
+                                ) {
+                                    Text("Ping Brain UDS")
+                                }
+                            }
+
+                            Text("Swarm Mode", style = MaterialTheme.typography.labelSmall, color = accent)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("Relay", "Parallel", "Hybrid", "Failover").forEach { mode ->
+                                    FilterChip(
+                                        selected = settings.swarmMode == mode,
+                                        onClick = { onSetSwarmMode(mode) },
+                                        label = { Text(mode, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            SettingSwitchRow("Soul Matrix: Uncensored/Banter (Offline)", settings.soulBanterEnabled, accent, onSetSoulBanter)
+
                             Text("Default Model Selection", style = MaterialTheme.typography.labelSmall, color = accent)
                             models.filter { it.isDownloaded }.forEach { model ->
                                 Row(
