@@ -23,6 +23,7 @@ import com.example.data.ai.UnixDomainBrainClient
 import com.example.data.github.GitHubCommitWrapper
 import com.example.data.github.GitHubRepoResponse
 import com.example.data.github.GitHubRepository
+import com.example.data.github.GitHubUserRepoItem
 import com.example.data.github.GitHubWorkflowRun
 import com.example.data.local.BotPersonaEntity
 import com.example.data.local.ChatMessageEntity
@@ -41,6 +42,7 @@ import com.example.data.local.SavedProfileEntity
 import com.example.data.local.SkillEntity
 import com.example.data.workspace.ProotWorkspaceManager
 import com.example.data.workspace.WorkspaceFileNode
+import com.example.data.workspace.WorkspaceProjectMetadata
 import com.example.service.DeviceTelemetry
 import com.example.service.HarnessKeepAwakeService
 import com.example.service.LilithAccessibilityService
@@ -135,6 +137,8 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     val workspaceFiles: StateFlow<List<WorkspaceFileNode>> = workspace.files
     val inotifyEvents: StateFlow<List<String>> = workspace.inotifyEvents
+    val projects: StateFlow<List<WorkspaceProjectMetadata>> = workspace.projects
+    val activeProject: StateFlow<WorkspaceProjectMetadata> = workspace.activeProject
 
     private val _currentScreen = MutableStateFlow<AppScreen>(AppScreen.Splash)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
@@ -192,6 +196,12 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val _githubFeed = MutableStateFlow(GitHubFeedState())
     val githubFeed: StateFlow<GitHubFeedState> = _githubFeed.asStateFlow()
 
+    private val _userGitHubRepos = MutableStateFlow<List<GitHubUserRepoItem>>(emptyList())
+    val userGitHubRepos: StateFlow<List<GitHubUserRepoItem>> = _userGitHubRepos.asStateFlow()
+
+    private val _isGitHubSyncBusy = MutableStateFlow(false)
+    val isGitHubSyncBusy: StateFlow<Boolean> = _isGitHubSyncBusy.asStateFlow()
+
     private val _voiceAmplitude = MutableStateFlow(0.15f)
     val voiceAmplitude: StateFlow<Float> = _voiceAmplitude.asStateFlow()
 
@@ -242,7 +252,14 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         refreshTelemetryLoop()
-        loadProjectFile("README.md")
+        viewModelScope.launch {
+            val savedId = runCatching { withContext(Dispatchers.IO) { prefs.settingsFlow.first().activeProjectId } }
+                .getOrDefault("lilith_core")
+            if (savedId != "lilith_core") {
+                workspace.switchProject(savedId)
+            }
+            loadProjectFile(workspace.pickDefaultEntryFile())
+        }
         ensureExtraModelsSeeded()
         ensureDefaultSkillsSeeded()
     }
@@ -700,6 +717,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         val activeBot = bots.value.firstOrNull { it.isActive }
         val activeModel = models.value.firstOrNull { it.isSelected }?.id ?: "gemini-3.8-flash"
         val currentSettings = settings.value
+        val currentProject = workspace.activeProject.value
         val reqContext = AiRequestContext(
             prompt = prompt,
             mode = mode,
@@ -714,6 +732,8 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             modelId = activeModel,
             thermalThrottled = _telemetry.value.isThermalThrottled,
             allowDeviceActions = currentSettings.allowDeviceActions,
+            activeProjectName = currentProject.name,
+            workspaceRoot = currentProject.rootPath,
             scratchpad = currentSettings.activeScratchpad,
             swarmMode = currentSettings.swarmMode,
             soulBanterEnabled = currentSettings.soulBanterEnabled,
@@ -1030,17 +1050,332 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun createProject(
+        name: String,
+        template: String,
+        customRootPath: String? = null,
+        repoSlug: String = "",
+        branch: String = "main"
+    ) {
+        haptic()
+        viewModelScope.launch {
+            val res = workspace.createProject(name, template, customRootPath, repoSlug, branch)
+            res.onSuccess { meta ->
+                prefs.setActiveProjectId(meta.id)
+                if (meta.repoSlug.isNotBlank()) {
+                    prefs.setGitHubConfig(
+                        meta.repoSlug,
+                        meta.branch,
+                        settings.value.githubAutoPull,
+                        settings.value.githubAutoCommit
+                    )
+                }
+                loadProjectFile(workspace.pickDefaultEntryFile())
+                _statusBanner.value = "Created & activated project '${meta.name}'"
+            }.onFailure { err ->
+                _statusBanner.value = "Create project failed: ${err.message}"
+            }
+        }
+    }
+
+    fun switchProject(projectId: String) {
+        haptic()
+        viewModelScope.launch {
+            val res = workspace.switchProject(projectId)
+            res.onSuccess { meta ->
+                prefs.setActiveProjectId(meta.id)
+                if (meta.repoSlug.isNotBlank()) {
+                    prefs.setGitHubConfig(
+                        meta.repoSlug,
+                        meta.branch,
+                        settings.value.githubAutoPull,
+                        settings.value.githubAutoCommit
+                    )
+                    refreshGitHubFeed()
+                } else {
+                    _githubFeed.value = GitHubFeedState()
+                }
+                loadProjectFile(workspace.pickDefaultEntryFile())
+                _statusBanner.value = "Active project: ${meta.name}"
+            }.onFailure { err ->
+                _statusBanner.value = "Switch failed: ${err.message}"
+            }
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        haptic(heavy = true)
+        viewModelScope.launch {
+            val res = workspace.deleteProject(projectId)
+            res.onSuccess {
+                prefs.setActiveProjectId(workspace.activeProject.value.id)
+                loadProjectFile(workspace.pickDefaultEntryFile())
+                _statusBanner.value = "Deleted project"
+            }.onFailure { err ->
+                _statusBanner.value = err.message ?: "Cannot delete project"
+            }
+        }
+    }
+
+    fun openActiveProjectInAgentChat() {
+        haptic()
+        val project = workspace.activeProject.value
+        _statusBanner.value = "Agent scoped to '${project.name}' (${project.rootPath})"
+        _currentScreen.value = AppScreen.TabScreen(HarnessTab.AGENT)
+    }
+
+    fun loadMyGitHubRepos(patOverride: String = "") {
+        haptic()
+        viewModelScope.launch {
+            _isGitHubSyncBusy.value = true
+            try {
+                if (patOverride.isNotBlank()) {
+                    vault.saveSecret("GITHUB_PAT", patOverride.trim())
+                }
+                val token = vault.decryptSecret("GITHUB_PAT").orEmpty()
+                val res = githubRepo.listMyRepos(token)
+                res.onSuccess { repos ->
+                    _userGitHubRepos.value = repos
+                    _statusBanner.value = "Loaded ${repos.size} GitHub repositories"
+                }.onFailure { err ->
+                    _githubFeed.value = _githubFeed.value.copy(error = err.localizedMessage ?: "Failed to list repos")
+                    _statusBanner.value = err.localizedMessage ?: "GitHub auth failed"
+                }
+            } finally {
+                _isGitHubSyncBusy.value = false
+            }
+        }
+    }
+
+    fun cloneGitHubRepoAsProject(repoSlug: String, branch: String = "", customRootPath: String? = null) {
+        val parsed = githubRepo.parseOwnerAndRepo(repoSlug)
+        if (parsed == null) {
+            _statusBanner.value = "Enter repo as owner/repo or GitHub URL"
+            return
+        }
+        haptic(heavy = true)
+        viewModelScope.launch {
+            _isGitHubSyncBusy.value = true
+            emitHarnessActivity(building = true)
+            try {
+                val created = workspace.createProject(
+                    rawName = parsed.second,
+                    template = "Empty",
+                    customRootPath = customRootPath,
+                    repoSlug = "${parsed.first}/${parsed.second}",
+                    branch = branch.ifBlank { "main" }
+                ).getOrThrow()
+                prefs.setActiveProjectId(created.id)
+                val token = vault.decryptSecret("GITHUB_PAT")
+                val pullRes = githubRepo.pullRepoIntoDirectory(
+                    owner = parsed.first,
+                    repo = parsed.second,
+                    branch = branch,
+                    targetDir = workspace.rootDir,
+                    token = token,
+                    clearTargetFirst = { workspace.clearActiveWorkingFilesForPull() }
+                )
+                pullRes.onSuccess { pulled ->
+                    workspace.updateActiveProjectRepo(
+                        repoSlug = pulled.fullName,
+                        branch = pulled.branch,
+                        commitSha = pulled.commitSha,
+                        syncedNow = true
+                    )
+                    prefs.setGitHubConfig(
+                        pulled.fullName,
+                        pulled.branch,
+                        settings.value.githubAutoPull,
+                        settings.value.githubAutoCommit
+                    )
+                    workspace.refreshTree()
+                    loadProjectFile(workspace.pickDefaultEntryFile())
+                    refreshGitHubFeed()
+                    _statusBanner.value = "Cloned ${pulled.fullName} (${pulled.filesDownloaded} files)"
+                }.onFailure { err ->
+                    _githubFeed.value = _githubFeed.value.copy(error = err.localizedMessage ?: "Clone failed")
+                    _statusBanner.value = "Clone failed: ${err.localizedMessage}"
+                }
+            } catch (e: Exception) {
+                _statusBanner.value = "Clone error: ${e.localizedMessage}"
+            } finally {
+                _isGitHubSyncBusy.value = false
+                emitHarnessActivity(building = false)
+            }
+        }
+    }
+
+    fun pullActiveProjectFromGitHub() {
+        val current = workspace.activeProject.value
+        val slug = current.repoSlug.ifBlank { settings.value.githubRepoUrl }
+        val branch = current.branch.ifBlank { settings.value.githubBranch }
+        val parsed = githubRepo.parseOwnerAndRepo(slug)
+        if (parsed == null) {
+            _githubFeed.value = GitHubFeedState(error = "Link or clone a GitHub repo (owner/repo) first.")
+            return
+        }
+        haptic()
+        viewModelScope.launch {
+            _isGitHubSyncBusy.value = true
+            emitHarnessActivity(building = true)
+            try {
+                val token = vault.decryptSecret("GITHUB_PAT")
+                val res = githubRepo.pullRepoIntoDirectory(
+                    owner = parsed.first,
+                    repo = parsed.second,
+                    branch = branch,
+                    targetDir = workspace.rootDir,
+                    token = token,
+                    clearTargetFirst = { workspace.clearActiveWorkingFilesForPull() }
+                )
+                res.onSuccess { pulled ->
+                    workspace.updateActiveProjectRepo(
+                        repoSlug = pulled.fullName,
+                        branch = pulled.branch,
+                        commitSha = pulled.commitSha,
+                        syncedNow = true
+                    )
+                    workspace.refreshTree()
+                    loadProjectFile(workspace.pickDefaultEntryFile())
+                    refreshGitHubFeed()
+                    _statusBanner.value = "Pulled ${pulled.filesDownloaded} files from ${pulled.fullName}@${pulled.branch}"
+                }.onFailure { err ->
+                    _githubFeed.value = _githubFeed.value.copy(error = err.localizedMessage ?: "Pull failed")
+                    _statusBanner.value = "Pull failed: ${err.localizedMessage}"
+                }
+            } finally {
+                _isGitHubSyncBusy.value = false
+                emitHarnessActivity(building = false)
+            }
+        }
+    }
+
+    fun pushActiveProjectToGitHub(
+        commitMessage: String,
+        repoSlugOverride: String = "",
+        branchOverride: String = ""
+    ) {
+        val current = workspace.activeProject.value
+        val slug = repoSlugOverride.trim().ifBlank { current.repoSlug.ifBlank { settings.value.githubRepoUrl } }
+        val branch = branchOverride.trim().ifBlank { current.branch.ifBlank { settings.value.githubBranch } }
+        val parsed = githubRepo.parseOwnerAndRepo(slug)
+        if (parsed == null) {
+            _statusBanner.value = "Specify a target GitHub repo (owner/repo) before pushing."
+            return
+        }
+        haptic(heavy = true)
+        viewModelScope.launch {
+            _isGitHubSyncBusy.value = true
+            emitHarnessActivity(building = true)
+            try {
+                val token = vault.decryptSecret("GITHUB_PAT").orEmpty()
+                val filesToPush = workspace.collectSyncableFiles()
+                val res = githubRepo.pushDirectoryToRepo(
+                    owner = parsed.first,
+                    repo = parsed.second,
+                    branch = branch,
+                    commitMessage = commitMessage,
+                    files = filesToPush,
+                    token = token
+                )
+                res.onSuccess { pushed ->
+                    workspace.updateActiveProjectRepo(
+                        repoSlug = pushed.fullName,
+                        branch = pushed.branch,
+                        commitSha = pushed.commitSha,
+                        syncedNow = true
+                    )
+                    prefs.setGitHubConfig(
+                        pushed.fullName,
+                        pushed.branch,
+                        settings.value.githubAutoPull,
+                        settings.value.githubAutoCommit
+                    )
+                    refreshGitHubFeed()
+                    _statusBanner.value = "Pushed ${pushed.filesPushed} files -> ${pushed.fullName} (${pushed.commitSha.take(7)})"
+                }.onFailure { err ->
+                    _githubFeed.value = _githubFeed.value.copy(error = err.localizedMessage ?: "Push failed")
+                    _statusBanner.value = "Push failed: ${err.localizedMessage}"
+                }
+            } finally {
+                _isGitHubSyncBusy.value = false
+                emitHarnessActivity(building = false)
+            }
+        }
+    }
+
+    fun createRemoteGitHubRepoForProject(
+        repoName: String,
+        description: String,
+        isPrivate: Boolean,
+        pushImmediately: Boolean
+    ) {
+        if (repoName.isBlank()) return
+        haptic(heavy = true)
+        viewModelScope.launch {
+            _isGitHubSyncBusy.value = true
+            emitHarnessActivity(building = true)
+            try {
+                val token = vault.decryptSecret("GITHUB_PAT").orEmpty()
+                val createdRes = githubRepo.createRemoteRepo(repoName, description, isPrivate, token)
+                createdRes.onSuccess { created ->
+                    workspace.updateActiveProjectRepo(
+                        repoSlug = created.fullName,
+                        branch = created.defaultBranch,
+                        syncedNow = false
+                    )
+                    prefs.setGitHubConfig(
+                        created.fullName,
+                        created.defaultBranch,
+                        settings.value.githubAutoPull,
+                        settings.value.githubAutoCommit
+                    )
+                    if (pushImmediately) {
+                        val files = workspace.collectSyncableFiles()
+                        val parsed = githubRepo.parseOwnerAndRepo(created.fullName)
+                        if (parsed != null && files.isNotEmpty()) {
+                            githubRepo.pushDirectoryToRepo(
+                                owner = parsed.first,
+                                repo = parsed.second,
+                                branch = created.defaultBranch,
+                                commitMessage = "Initial sync from Lilith-OS Harness",
+                                files = files,
+                                token = token
+                            ).onSuccess { pushed ->
+                                workspace.updateActiveProjectRepo(
+                                    repoSlug = pushed.fullName,
+                                    branch = pushed.branch,
+                                    commitSha = pushed.commitSha,
+                                    syncedNow = true
+                                )
+                            }
+                        }
+                    }
+                    refreshGitHubFeed()
+                    _statusBanner.value = "Created GitHub repo ${created.fullName}"
+                }.onFailure { err ->
+                    _statusBanner.value = "Create repo failed: ${err.localizedMessage}"
+                }
+            } finally {
+                _isGitHubSyncBusy.value = false
+                emitHarnessActivity(building = false)
+            }
+        }
+    }
+
     fun refreshGitHubFeed() {
-        val repoInput = settings.value.githubRepoUrl
+        val activeProj = workspace.activeProject.value
+        val repoInput = activeProj.repoSlug.ifBlank { settings.value.githubRepoUrl }
+        val branchInput = activeProj.branch.ifBlank { settings.value.githubBranch }
         val parsed = githubRepo.parseOwnerAndRepo(repoInput)
         if (parsed == null) {
-            _githubFeed.value = GitHubFeedState(error = "Configure a GitHub repo (e.g. owner/repo) in Settings -> GitHub & CI/CD.")
+            _githubFeed.value = GitHubFeedState(error = "Link a GitHub repo (via My Repos or Settings -> GitHub & CI/CD) to sync.")
             return
         }
         viewModelScope.launch {
             _githubFeed.value = _githubFeed.value.copy(isLoading = true, error = null)
             val token = vault.decryptSecret("GITHUB_PAT")
-            val result = githubRepo.fetchRepoSnapshot(parsed.first, parsed.second, settings.value.githubBranch, token)
+            val result = githubRepo.fetchRepoSnapshot(parsed.first, parsed.second, branchInput, token)
             _githubFeed.value = result.fold(
                 onSuccess = { (repo, commits, runs) ->
                     GitHubFeedState(isLoading = false, repo = repo, commits = commits, workflowRuns = runs)
@@ -1678,6 +2013,19 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                         )
                     )
                     _statusBanner.value = "Offline image ready: ${img.imagePath.substringAfterLast('/')}"
+                }
+            },
+            onWorkspaceWrite = { relPath, body ->
+                viewModelScope.launch {
+                    if (relPath.isNotBlank()) {
+                        workspace.writeFile(relPath, body)
+                        if (relPath == _selectedProjectFile.value) {
+                            loadProjectFile(relPath)
+                        }
+                    } else {
+                        workspace.refreshTree()
+                        loadProjectFile(workspace.pickDefaultEntryFile())
+                    }
                 }
             }
         )

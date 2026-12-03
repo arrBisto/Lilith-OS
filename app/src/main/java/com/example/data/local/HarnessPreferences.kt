@@ -45,7 +45,8 @@ data class HarnessSettingsState(
     val udsSocketName: String = "lilith_brain_uds",
     val swarmMode: String = "Hybrid",
     val soulBanterEnabled: Boolean = false,
-    val allowDeviceActions: Boolean = false
+    val allowDeviceActions: Boolean = false,
+    val activeProjectId: String = "lilith_core"
 )
 
 class HarnessPreferences(private val context: Context) {
@@ -81,6 +82,7 @@ class HarnessPreferences(private val context: Context) {
         val SWARM_MODE = stringPreferencesKey("swarm_mode")
         val SOUL_BANTER = booleanPreferencesKey("soul_banter")
         val ALLOW_DEVICE_ACTIONS = booleanPreferencesKey("allow_device_actions")
+        val ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
     }
 
     val settingsFlow: Flow<HarnessSettingsState> = context.lilithDataStore.data.map { prefs ->
@@ -116,7 +118,8 @@ class HarnessPreferences(private val context: Context) {
             udsSocketName = prefs[Keys.UDS_SOCKET_NAME] ?: "lilith_brain_uds",
             swarmMode = prefs[Keys.SWARM_MODE] ?: "Hybrid",
             soulBanterEnabled = prefs[Keys.SOUL_BANTER] ?: false,
-            allowDeviceActions = prefs[Keys.ALLOW_DEVICE_ACTIONS] ?: false
+            allowDeviceActions = prefs[Keys.ALLOW_DEVICE_ACTIONS] ?: false,
+            activeProjectId = prefs[Keys.ACTIVE_PROJECT_ID] ?: "lilith_core"
         )
     }
 
@@ -165,4 +168,5 @@ class HarnessPreferences(private val context: Context) {
     suspend fun setSwarmMode(mode: String) = update { it[Keys.SWARM_MODE] = mode }
     suspend fun setSoulBanter(enabled: Boolean) = update { it[Keys.SOUL_BANTER] = enabled }
     suspend fun setAllowDeviceActions(enabled: Boolean) = update { it[Keys.ALLOW_DEVICE_ACTIONS] = enabled }
+    suspend fun setActiveProjectId(projectId: String) = update { it[Keys.ACTIVE_PROJECT_ID] = projectId }
 }

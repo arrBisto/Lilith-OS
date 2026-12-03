@@ -31,7 +31,8 @@ data class BrainHarnessHooks(
     val onScratchpadUpdate: (text: String) -> Unit,
     val onGotchaRecord: (GotchaEntity) -> Unit,
     val onActionRequest: suspend (request: BrainActionRequest) -> BrainActionResponseOutbound,
-    val onImageGenerated: (image: BrainGeneratedImageEvent) -> Unit
+    val onImageGenerated: (image: BrainGeneratedImageEvent) -> Unit,
+    val onWorkspaceWrite: (relativePath: String, content: String) -> Unit = { _, _ -> }
 )
 
 /**
@@ -270,6 +271,18 @@ class UnixDomainBrainClient(private val context: Context) {
                                 )
                             )
                         }
+                    }
+
+                    "WORKSPACE_WRITE" -> {
+                        val relPath = event.path.orEmpty()
+                        val body = event.content
+                        if (relPath.isNotBlank() && body != null) {
+                            hooks.onWorkspaceWrite(relPath, body)
+                        }
+                    }
+
+                    "WORKSPACE_REFRESH" -> {
+                        hooks.onWorkspaceWrite("", "")
                     }
 
                     "TASK_COMPLETED" -> {

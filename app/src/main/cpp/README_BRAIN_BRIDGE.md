@@ -11,7 +11,7 @@ Messages use newline-delimited JSON (**NDJSON**):
 
 ### Harness -> Brain
 - `{"type":"PING"}`
-- `{"type":"INFER_REQUEST","requestId":"...","prompt":"...","mode":"Standard|REA|Craft","reasoningMode":"Fast|Deep Think|Agentic","modelId":"...","swarmMode":"Relay|Parallel|Hybrid|Failover","soulBanterEnabled":false,"thermalThrottled":false,"allowDeviceActions":false,"loopBreakerMaxAttempts":3,"activeBotName":"...","activeDirectives":[...],"activeSkills":[...],"ragSnippets":[...],"gotchas":[...],"attachments":[...],"scratchpad":"..."}`
+- `{"type":"INFER_REQUEST","requestId":"...","prompt":"...","mode":"Standard|REA|Craft","reasoningMode":"Fast|Deep Think|Agentic","modelId":"...","swarmMode":"Relay|Parallel|Hybrid|Failover","soulBanterEnabled":false,"thermalThrottled":false,"allowDeviceActions":false,"activeProjectName":"...","workspaceRoot":"/path/to/active/project","loopBreakerMaxAttempts":3,"activeBotName":"...","activeDirectives":[...],"activeSkills":[...],"ragSnippets":[...],"gotchas":[...],"attachments":[...],"scratchpad":"..."}`
 - `{"type":"VAULT_SECRET_RESPONSE","alias":"GITHUB_PAT","secret":"...","found":true}`
 - `{"type":"ACTION_RESPONSE","requestId":"...","actionId":"...","actionType":"...","approved":true,"ok":true,"observation":"...","screenshotPath":"/tmp/lilith_os/screen_capture.png"}`
 - `{"type":"VOICE_PREWARM","botName":"...","modelId":"...","thermalThrottled":false}`
@@ -26,6 +26,8 @@ Messages use newline-delimited JSON (**NDJSON**):
 - `{"type":"VAULT_SECRET_REQUEST","alias":"ANTHROPIC_KEY"}` (blind Keystore lookup)
 - `{"type":"ACTION_REQUEST","requestId":"...","actionId":"...","actionType":"screen_dump|screen_tap|web_click|web_fetch","target":"...","textOrUrl":"...","x":-1,"y":-1}`
 - `{"type":"IMAGE_GENERATED","requestId":"...","modelPath":"...","imagePath":"/tmp/lilith_os/generated/<id>.png","width":512,"height":512,"prompt":"..."}`
+- `{"type":"WORKSPACE_WRITE","path":"src/main.cpp","content":"..."}` (write file directly into active `workspaceRoot`)
+- `{"type":"WORKSPACE_REFRESH"}` (reload tree after Brain writes files directly to `workspaceRoot`)
 - `{"type":"DYNAMIC_TAB_SCHEMA","title":"...","schemaJson":"{...}"}` (`ctx.tab`)
 - `{"type":"SCRATCHPAD_UPDATE","text":"..."}` (Shared Blackboard sync)
 - `{"type":"GOTCHA_RECORD","title":"...","errorSignature":"...","rootCause":"...","mitigationRule":"...","severity":"HIGH"}`

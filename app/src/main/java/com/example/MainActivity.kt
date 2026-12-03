@@ -240,26 +240,43 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     HarnessTab.PROJECTS -> {
+                                        val projects by vm.projects.collectAsStateWithLifecycle()
+                                        val activeProject by vm.activeProject.collectAsStateWithLifecycle()
                                         val files by vm.workspaceFiles.collectAsStateWithLifecycle()
                                         val selectedFile by vm.selectedProjectFile.collectAsStateWithLifecycle()
                                         val editorContent by vm.projectEditorContent.collectAsStateWithLifecycle()
                                         val inotifyEvents by vm.inotifyEvents.collectAsStateWithLifecycle()
                                         val githubFeed by vm.githubFeed.collectAsStateWithLifecycle()
+                                        val userRepos by vm.userGitHubRepos.collectAsStateWithLifecycle()
+                                        val isGitHubSyncBusy by vm.isGitHubSyncBusy.collectAsStateWithLifecycle()
                                         ProjectsScreen(
+                                            projects = projects,
+                                            activeProject = activeProject,
                                             files = files,
                                             selectedFile = selectedFile,
                                             editorContent = editorContent,
                                             inotifyEvents = inotifyEvents,
                                             githubFeed = githubFeed,
+                                            userGitHubRepos = userRepos,
+                                            isGitHubSyncBusy = isGitHubSyncBusy,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
                                             onHomeClick = vm::navigateToDashboard,
+                                            onSwitchProject = vm::switchProject,
+                                            onCreateProject = vm::createProject,
+                                            onDeleteProject = vm::deleteProject,
                                             onSelectFile = vm::loadProjectFile,
                                             onUpdateContent = vm::updateEditorDraft,
                                             onSaveFile = vm::saveCurrentProjectFile,
                                             onCreateFile = vm::createNewProjectFile,
                                             onGenerateCiCd = vm::generateCiCdYaml,
-                                            onRefreshGitHub = vm::refreshGitHubFeed
+                                            onRefreshGitHub = vm::refreshGitHubFeed,
+                                            onLoadMyGitHubRepos = vm::loadMyGitHubRepos,
+                                            onCloneGitHubRepo = vm::cloneGitHubRepoAsProject,
+                                            onPullFromGitHub = vm::pullActiveProjectFromGitHub,
+                                            onPushToGitHub = vm::pushActiveProjectToGitHub,
+                                            onCreateRemoteRepo = vm::createRemoteGitHubRepoForProject,
+                                            onOpenInAgent = vm::openActiveProjectInAgentChat
                                         )
                                     }
 

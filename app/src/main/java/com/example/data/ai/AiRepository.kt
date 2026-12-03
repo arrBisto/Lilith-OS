@@ -35,6 +35,8 @@ data class AiRequestContext(
     val swarmMode: String = "Hybrid",
     val soulBanterEnabled: Boolean = false,
     val allowDeviceActions: Boolean = false,
+    val activeProjectName: String = "",
+    val workspaceRoot: String = "",
     val udsBridgeEnabled: Boolean = true,
     val udsSocketName: String = "lilith_brain_uds"
 )
@@ -69,6 +71,8 @@ class HybridBrainAiRepository(
                 soulBanterEnabled = context.soulBanterEnabled,
                 thermalThrottled = context.thermalThrottled,
                 allowDeviceActions = context.allowDeviceActions,
+                activeProjectName = context.activeProjectName,
+                workspaceRoot = context.workspaceRoot,
                 activeBotName = context.activeBot?.name ?: "Lilith Core",
                 activeBotPrompt = context.activeBot?.systemPrompt.orEmpty(),
                 activeDirectives = context.activeDirectives.map { "${it.name}: ${it.ruleText}" },

@@ -2,6 +2,10 @@ package com.example.data.workspace
 
 import android.content.Context
 import android.os.FileObserver
+import com.squareup.moshi.JsonClass
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,10 +25,49 @@ data class WorkspaceFileNode(
     val depth: Int
 )
 
+@JsonClass(generateAdapter = true)
+data class WorkspaceProjectMetadata(
+    val id: String,
+    val name: String,
+    val rootPath: String,
+    val repoSlug: String = "",
+    val branch: String = "main",
+    val lastCommitSha: String = "",
+    val lastSyncedEpochMs: Long = 0L,
+    val template: String = "Default"
+)
+
 class ProotWorkspaceManager(context: Context) {
     private val appContext: Context = context.applicationContext
-    val rootDir: File by lazy { File(appContext.filesDir, "lilith_workspace").apply { mkdirs() } }
+    private val projectsBaseDir: File by lazy { File(appContext.filesDir, "lilith_projects").apply { mkdirs() } }
+    private val legacyWorkspaceDir: File by lazy { File(appContext.filesDir, "lilith_workspace") }
+    private val indexFile: File by lazy { File(projectsBaseDir, "_projects_index.json") }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+    private val projectAdapter = moshi.adapter(WorkspaceProjectMetadata::class.java)
+    private val listAdapter = moshi.adapter<List<WorkspaceProjectMetadata>>(
+        Types.newParameterizedType(List::class.java, WorkspaceProjectMetadata::class.java)
+    )
+
+    private val defaultProject = WorkspaceProjectMetadata(
+        id = "lilith_core",
+        name = "Lilith Core Workspace",
+        rootPath = File(projectsBaseDir, "lilith_core").absolutePath,
+        template = "Lilith Core"
+    )
+
+    private val _projects = MutableStateFlow<List<WorkspaceProjectMetadata>>(listOf(defaultProject))
+    val projects: StateFlow<List<WorkspaceProjectMetadata>> = _projects.asStateFlow()
+
+    private val _activeProject = MutableStateFlow(defaultProject)
+    val activeProject: StateFlow<WorkspaceProjectMetadata> = _activeProject.asStateFlow()
+
+    @Volatile
+    var rootDir: File = File(defaultProject.rootPath)
+        private set
 
     private val _files = MutableStateFlow<List<WorkspaceFileNode>>(emptyList())
     val files: StateFlow<List<WorkspaceFileNode>> = _files.asStateFlow()
@@ -37,14 +80,245 @@ class ProotWorkspaceManager(context: Context) {
 
     init {
         ioScope.launch {
-            ensureSeedWorkspaceFiles()
+            initializeRegistry()
             refreshTree()
             startInotifyWatcher()
         }
     }
 
-    private fun ensureSeedWorkspaceFiles() {
-        val readme = File(rootDir, "README.md")
+    private fun initializeRegistry() {
+        val coreDir = File(projectsBaseDir, "lilith_core")
+        if (!coreDir.exists()) {
+            coreDir.mkdirs()
+            if (legacyWorkspaceDir.exists() && legacyWorkspaceDir.isDirectory) {
+                runCatching { legacyWorkspaceDir.copyRecursively(coreDir, overwrite = false) }
+            }
+            ensureSeedWorkspaceFiles(coreDir)
+        }
+
+        val loaded = loadRegistryIndex().toMutableList()
+        if (loaded.none { it.id == "lilith_core" }) {
+            loaded.add(0, defaultProject)
+        }
+        val cleanList = loaded.filter { File(it.rootPath).exists() || it.id == "lilith_core" }
+        saveRegistryIndex(cleanList)
+        _projects.value = cleanList
+        val initialActive = cleanList.firstOrNull { it.id == "lilith_core" } ?: defaultProject
+        _activeProject.value = initialActive
+        rootDir = File(initialActive.rootPath).apply { mkdirs() }
+    }
+
+    suspend fun switchProject(projectId: String): Result<WorkspaceProjectMetadata> = withContext(Dispatchers.IO) {
+        runCatching {
+            val target = _projects.value.firstOrNull { it.id == projectId }
+                ?: error("Project '$projectId' not found.")
+            val dir = File(target.rootPath).apply { mkdirs() }
+            rootDir = dir
+            _activeProject.value = target
+            _inotifyEvents.value = (listOf("[SWITCH] Active workspace -> ${dir.absolutePath}") + _inotifyEvents.value).take(25)
+            refreshTree()
+            restartInotifyWatcher()
+            target
+        }
+    }
+
+    suspend fun createProject(
+        rawName: String,
+        template: String = "Empty",
+        customRootPath: String? = null,
+        repoSlug: String = "",
+        branch: String = "main"
+    ): Result<WorkspaceProjectMetadata> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanName = rawName.trim().ifBlank { "project_${System.currentTimeMillis() % 10000}" }
+            val baseSlug = cleanName.lowercase()
+                .replace(Regex("[^a-z0-9._-]+"), "_")
+                .trim('_')
+                .ifBlank { "project" }
+            var uniqueId = baseSlug
+            var suffix = 2
+            val existingIds = _projects.value.map { it.id }.toSet()
+            while (existingIds.contains(uniqueId)) {
+                uniqueId = "${baseSlug}_$suffix"
+                suffix++
+            }
+
+            val dir = if (!customRootPath.isNullOrBlank()) {
+                File(customRootPath.trim())
+            } else {
+                File(projectsBaseDir, uniqueId)
+            }
+            if (!dir.exists()) {
+                val created = dir.mkdirs()
+                if (!created && !dir.exists()) {
+                    error("Cannot create directory at ${dir.absolutePath}. Check Storage permissions.")
+                }
+            }
+
+            seedProjectTemplate(dir, cleanName, template)
+
+            val meta = WorkspaceProjectMetadata(
+                id = uniqueId,
+                name = cleanName,
+                rootPath = dir.absolutePath,
+                repoSlug = repoSlug.trim(),
+                branch = branch.trim().ifBlank { "main" },
+                template = template
+            )
+            saveProjectDotfile(dir, meta)
+            val updated = _projects.value + meta
+            saveRegistryIndex(updated)
+            _projects.value = updated
+            _activeProject.value = meta
+            rootDir = dir
+            _inotifyEvents.value = (listOf("[CREATE] Project '$cleanName' @ ${dir.absolutePath}") + _inotifyEvents.value).take(25)
+            refreshTree()
+            restartInotifyWatcher()
+            meta
+        }
+    }
+
+    suspend fun updateActiveProjectRepo(
+        repoSlug: String,
+        branch: String,
+        commitSha: String? = null,
+        syncedNow: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        val current = _activeProject.value
+        val updated = current.copy(
+            repoSlug = repoSlug.trim(),
+            branch = branch.trim().ifBlank { "main" },
+            lastCommitSha = commitSha ?: current.lastCommitSha,
+            lastSyncedEpochMs = if (syncedNow) System.currentTimeMillis() else current.lastSyncedEpochMs
+        )
+        saveProjectDotfile(File(updated.rootPath), updated)
+        val nextList = _projects.value.map { if (it.id == updated.id) updated else it }
+        saveRegistryIndex(nextList)
+        _projects.value = nextList
+        _activeProject.value = updated
+    }
+
+    suspend fun deleteProject(projectId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (projectId == "lilith_core") error("Cannot delete default Lilith Core workspace.")
+            val target = _projects.value.firstOrNull { it.id == projectId } ?: return@runCatching
+            val nextList = _projects.value.filterNot { it.id == projectId }
+            saveRegistryIndex(nextList)
+            _projects.value = nextList
+            val dir = File(target.rootPath)
+            if (dir.startsWith(projectsBaseDir)) {
+                runCatching { dir.deleteRecursively() }
+            }
+            if (_activeProject.value.id == projectId) {
+                switchProject("lilith_core")
+            }
+        }
+    }
+
+    suspend fun clearActiveWorkingFilesForPull() = withContext(Dispatchers.IO) {
+        val dir = rootDir
+        dir.listFiles()?.forEach { child ->
+            if (child.name != ".lilith_project.json") {
+                child.deleteRecursively()
+            }
+        }
+    }
+
+    suspend fun collectSyncableFiles(maxBytesPerFile: Long = 1_500_000L): List<Pair<String, ByteArray>> =
+        withContext(Dispatchers.IO) {
+            val excludedDirs = setOf(".git", ".gradle", "build", "node_modules", ".idea", "__pycache__")
+            val excludedFiles = setOf(".lilith_project.json", ".DS_Store")
+            val collected = mutableListOf<Pair<String, ByteArray>>()
+            val dir = rootDir
+
+            fun walk(current: File) {
+                val children = current.listFiles() ?: return
+                for (child in children) {
+                    if (child.isDirectory) {
+                        if (!excludedDirs.contains(child.name)) {
+                            walk(child)
+                        }
+                    } else if (child.isFile) {
+                        if (!excludedFiles.contains(child.name) && child.length() <= maxBytesPerFile) {
+                            val rel = child.relativeTo(dir).invariantSeparatorsPath
+                            collected += rel to child.readBytes()
+                        }
+                    }
+                }
+            }
+            walk(dir)
+            collected
+        }
+
+    fun pickDefaultEntryFile(): String {
+        val currentFiles = _files.value.filter { !it.isDirectory }
+        return currentFiles.firstOrNull { it.relativePath.equals("README.md", ignoreCase = true) }?.relativePath
+            ?: currentFiles.firstOrNull()?.relativePath
+            ?: "README.md"
+    }
+
+    private fun seedProjectTemplate(dir: File, name: String, template: String) {
+        if (dir.listFiles()?.any { it.name != ".lilith_project.json" } == true) return
+        when (template) {
+            "C++20 / CMake" -> {
+                File(dir, "README.md").writeText("# $name\nC++20 native module built in Lilith-OS Proot sandbox.\n")
+                File(dir, "CMakeLists.txt").writeText(
+                    """
+                    cmake_minimum_required(VERSION 3.20)
+                    project(${name.lowercase().replace(Regex("[^a-z0-9_]+"), "_")} LANGUAGES CXX)
+                    set(CMAKE_CXX_STANDARD 20)
+                    add_executable(app src/main.cpp)
+                    """.trimIndent()
+                )
+                File(dir, "src").apply { mkdirs() }
+                File(dir, "src/main.cpp").writeText(
+                    """
+                    #include <iostream>
+                    int main() {
+                        std::cout << "Hello from $name in Lilith-OS!" << std::endl;
+                        return 0;
+                    }
+                    """.trimIndent()
+                )
+            }
+
+            "Python / SymPy" -> {
+                File(dir, "README.md").writeText("# $name\nPython / SymPy workspace for Lilith-OS Proot sandbox.\n")
+                File(dir, "requirements.txt").writeText("sympy\nnumpy\n")
+                File(dir, "main.py").writeText(
+                    """
+                    import sympy as sp
+
+                    def solve_sample():
+                        x = sp.Symbol("x")
+                        return sp.integrate(x**2, x)
+
+                    if __name__ == "__main__":
+                        print("Integral:", solve_sample())
+                    """.trimIndent()
+                )
+            }
+
+            "Kotlin / Android" -> {
+                File(dir, "README.md").writeText("# $name\nKotlin module staged in Lilith-OS Harness.\n")
+                File(dir, "src/main/kotlin").mkdirs()
+                File(dir, "src/main/kotlin/Main.kt").writeText(
+                    """
+                    fun main() {
+                        println("Lilith-OS Kotlin Project: $name")
+                    }
+                    """.trimIndent()
+                )
+            }
+
+            else -> {
+                File(dir, "README.md").writeText("# $name\nManaged by Lilith-OS Agentic Harness.\n")
+            }
+        }
+    }
+
+    private fun ensureSeedWorkspaceFiles(targetDir: File) {
+        val readme = File(targetDir, "README.md")
         if (!readme.exists()) {
             readme.writeText(
                 """
@@ -57,7 +331,7 @@ class ProotWorkspaceManager(context: Context) {
                 """.trimIndent()
             )
         }
-        val pluginsDir = File(rootDir, "plugins").apply { mkdirs() }
+        val pluginsDir = File(targetDir, "plugins").apply { mkdirs() }
         val reaScript = File(pluginsDir, "rea_wrapper.lua")
         if (!reaScript.exists()) {
             reaScript.writeText(
@@ -88,7 +362,7 @@ class ProotWorkspaceManager(context: Context) {
                 """.trimIndent()
             )
         }
-        val srcDir = File(rootDir, "src").apply { mkdirs() }
+        val srcDir = File(targetDir, "src").apply { mkdirs() }
         val mainCpp = File(srcDir, "ipc_bridge.cpp")
         if (!mainCpp.exists()) {
             mainCpp.writeText(
@@ -119,6 +393,31 @@ class ProotWorkspaceManager(context: Context) {
         }
     }
 
+    private fun saveProjectDotfile(dir: File, meta: WorkspaceProjectMetadata) {
+        runCatching {
+            File(dir, ".lilith_project.json").writeText(projectAdapter.toJson(meta))
+        }
+    }
+
+    private fun loadRegistryIndex(): List<WorkspaceProjectMetadata> {
+        if (!indexFile.exists()) return emptyList()
+        return runCatching {
+            listAdapter.fromJson(indexFile.readText()).orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveRegistryIndex(items: List<WorkspaceProjectMetadata>) {
+        runCatching {
+            indexFile.writeText(listAdapter.toJson(items))
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun restartInotifyWatcher() {
+        observer?.stopWatching()
+        startInotifyWatcher()
+    }
+
     @Suppress("DEPRECATION")
     private fun startInotifyWatcher() {
         observer = object : FileObserver(
@@ -126,14 +425,14 @@ class ProotWorkspaceManager(context: Context) {
             CLOSE_WRITE or CREATE or DELETE or MOVED_TO
         ) {
             override fun onEvent(event: Int, path: String?) {
-                if (path == null) return
+                if (path == null || path == ".lilith_project.json") return
                 val typeName = when (event and ALL_EVENTS) {
                     CLOSE_WRITE -> "IN_CLOSE_WRITE"
                     CREATE -> "IN_CREATE"
                     DELETE -> "IN_DELETE"
                     else -> "IN_MODIFY"
                 }
-                val entry = "[$typeName] /workspace/$path -> auto-stage queued"
+                val entry = "[$typeName] ${rootDir.name}/$path"
                 _inotifyEvents.value = (listOf(entry) + _inotifyEvents.value).take(25)
                 refreshTree()
             }
@@ -143,10 +442,13 @@ class ProotWorkspaceManager(context: Context) {
 
     fun refreshTree() {
         val result = mutableListOf<WorkspaceFileNode>()
+        val activeDir = rootDir
         fun walk(dir: File, depth: Int) {
-            val children = dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name })) ?: return
+            val children = dir.listFiles()
+                ?.filter { it.name != ".lilith_project.json" && it.name != ".git" }
+                ?.sortedWith(compareBy({ !it.isDirectory }, { it.name })) ?: return
             for (child in children) {
-                val rel = child.relativeTo(rootDir).path
+                val rel = child.relativeTo(activeDir).invariantSeparatorsPath
                 result.add(
                     WorkspaceFileNode(
                         relativePath = rel,
@@ -161,7 +463,7 @@ class ProotWorkspaceManager(context: Context) {
                 }
             }
         }
-        walk(rootDir, 0)
+        walk(activeDir, 0)
         _files.value = result
     }
 
@@ -175,7 +477,7 @@ class ProotWorkspaceManager(context: Context) {
             val target = File(rootDir, relativePath)
             target.parentFile?.mkdirs()
             target.writeText(content)
-            _inotifyEvents.value = (listOf("[IN_CLOSE_WRITE] /workspace/$relativePath") + _inotifyEvents.value).take(25)
+            _inotifyEvents.value = (listOf("[IN_CLOSE_WRITE] ${rootDir.name}/$relativePath") + _inotifyEvents.value).take(25)
             refreshTree()
         }
     }
@@ -193,12 +495,13 @@ class ProotWorkspaceManager(context: Context) {
                 runs-on: ubuntu-latest
                 steps:
                   - uses: actions/checkout@v4
-                  - name: Audit Lua Bridges & Sandbox Specs
+                  - name: Audit Project Files
                     run: |
-                      echo "Checking REA & Craft Anything wrapper integrity..."
-                      ls -la plugins/
-                  - name: Build Android Harness
-                    run: ./gradlew assembleDebug testDebugUnitTest
+                      echo "Checking workspace structure..."
+                      ls -la
+                  - name: Build & Verify
+                    run: |
+                      if [ -f gradlew ]; then ./gradlew assembleDebug testDebugUnitTest; fi
         """.trimIndent()
         writeFile(".github/workflows/lilith_ci.yml", yaml)
         return yaml

@@ -24,18 +24,29 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,14 +73,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.github.GitHubUserRepoItem
 import com.example.data.local.ModelConfigEntity
 import com.example.data.local.PluginEntity
 import com.example.data.workspace.WorkspaceFileNode
+import com.example.data.workspace.WorkspaceProjectMetadata
 import com.example.service.DeviceTelemetry
 import com.example.ui.GitHubFeedState
 import com.example.ui.components.LilithTopBar
+import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberDanger
 import com.example.ui.theme.CyberSurfaceCard
 import com.example.ui.theme.CyberSurfaceElevated
@@ -78,25 +93,42 @@ import com.example.ui.theme.OledBlack
 
 @Composable
 fun ProjectsScreen(
+    projects: List<WorkspaceProjectMetadata>,
+    activeProject: WorkspaceProjectMetadata,
     files: List<WorkspaceFileNode>,
     selectedFile: String,
     editorContent: String,
     inotifyEvents: List<String>,
     githubFeed: GitHubFeedState,
+    userGitHubRepos: List<GitHubUserRepoItem>,
+    isGitHubSyncBusy: Boolean,
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
     onHomeClick: () -> Unit,
+    onSwitchProject: (String) -> Unit,
+    onCreateProject: (String, String, String?) -> Unit,
+    onDeleteProject: (String) -> Unit,
     onSelectFile: (String) -> Unit,
     onUpdateContent: (String) -> Unit,
     onSaveFile: () -> Unit,
     onCreateFile: (String) -> Unit,
     onGenerateCiCd: () -> Unit,
-    onRefreshGitHub: () -> Unit
+    onRefreshGitHub: () -> Unit,
+    onLoadMyGitHubRepos: (String) -> Unit,
+    onCloneGitHubRepo: (String, String) -> Unit,
+    onPullFromGitHub: () -> Unit,
+    onPushToGitHub: (String, String, String) -> Unit,
+    onCreateRemoteRepo: (String, String, Boolean, Boolean) -> Unit,
+    onOpenInAgent: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
     var selectedTab by remember { mutableIntStateOf(0) }
     var showNewFileDialog by remember { mutableStateOf(false) }
     var newFilePath by remember { mutableStateOf("src/agent_hook.lua") }
+    var showProjectDropdown by remember { mutableStateOf(false) }
+    var showNewProjectDialog by remember { mutableStateOf(false) }
+    var showGitHubSyncDialog by remember { mutableStateOf(false) }
+    var showPushDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -106,7 +138,7 @@ fun ProjectsScreen(
     ) {
         LilithTopBar(
             title = "Projects & GitHub",
-            subtitle = "FILE: $selectedFile • INOTIFY ACTIVE",
+            subtitle = "${activeProject.name} • $selectedFile",
             isBrainBusy = isBrainBusy,
             isThermalThrottled = isThermalThrottled,
             onHomeClick = onHomeClick,
@@ -119,6 +151,117 @@ fun ProjectsScreen(
                 }
             }
         )
+
+        // AI Studio-style Active Project Switcher + GitHub Repo Sync Toolbar
+        Surface(
+            color = CyberSurfaceCard,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.foundation.layout.Box {
+                        FilterChip(
+                            selected = true,
+                            onClick = { showProjectDropdown = true },
+                            label = { Text(activeProject.name, style = MaterialTheme.typography.labelSmall) },
+                            trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Switch Project", modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("project_selector_chip")
+                        )
+                        DropdownMenu(
+                            expanded = showProjectDropdown,
+                            onDismissRequest = { showProjectDropdown = false },
+                            modifier = Modifier.background(CyberSurfaceCard)
+                        ) {
+                            projects.forEach { proj ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = proj.name,
+                                                    color = if (proj.id == activeProject.id) accent else MaterialTheme.colorScheme.onSurface,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = proj.repoSlug.ifBlank { proj.template },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (proj.id != "lilith_core") {
+                                                IconButton(
+                                                    onClick = {
+                                                        showProjectDropdown = false
+                                                        onDeleteProject(proj.id)
+                                                    },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete Project", tint = CyberDanger, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        showProjectDropdown = false
+                                        onSwitchProject(proj.id)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    FilterChip(
+                        selected = false,
+                        onClick = { showNewProjectDialog = true },
+                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text("New Project", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("new_project_button")
+                    )
+
+                    FilterChip(
+                        selected = activeProject.repoSlug.isNotBlank(),
+                        onClick = {
+                            showGitHubSyncDialog = true
+                            if (userGitHubRepos.isEmpty()) onLoadMyGitHubRepos("")
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(if (activeProject.repoSlug.isNotBlank()) "Repos" else "GitHub Clone", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("github_browse_repos_button")
+                    )
+
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenInAgent,
+                        leadingIcon = { Icon(Icons.Rounded.Psychology, contentDescription = null, tint = CyberCyan, modifier = Modifier.size(15.dp)) },
+                        label = { Text("Ask AI", style = MaterialTheme.typography.labelSmall, color = CyberCyan) },
+                        modifier = Modifier.testTag("project_send_to_ai_button")
+                    )
+                }
+
+                Text(
+                    text = buildString {
+                        append("Path: ${activeProject.rootPath}")
+                        if (activeProject.repoSlug.isNotBlank()) {
+                            append("  •  GitHub: ${activeProject.repoSlug}@${activeProject.branch}")
+                        }
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (isGitHubSyncBusy) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = accent)
+                }
+            }
+        }
 
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val isWide = maxWidth >= 600.dp
@@ -136,16 +279,20 @@ fun ProjectsScreen(
                         ProjectEditorAndCiPane(
                             editorContent = editorContent,
                             githubFeed = githubFeed,
+                            linkedRepoSlug = activeProject.repoSlug,
+                            isGitHubSyncBusy = isGitHubSyncBusy,
                             accent = accent,
                             onUpdateContent = onUpdateContent,
                             onGenerateCiCd = onGenerateCiCd,
-                            onRefreshGitHub = onRefreshGitHub
+                            onRefreshGitHub = onRefreshGitHub,
+                            onPullFromGitHub = onPullFromGitHub,
+                            onOpenPushDialog = { showPushDialog = true }
                         )
                     }
                 }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    val tabs = listOf("Files", "Editor", "GitHub CI/CD")
+                    val tabs = listOf("Files", "Editor", "GitHub Sync")
                     TabRow(
                         selectedTabIndex = selectedTab,
                         containerColor = CyberSurfaceCard,
@@ -208,9 +355,13 @@ fun ProjectsScreen(
                         }
                         else -> GitHubFeedPane(
                             githubFeed = githubFeed,
+                            linkedRepoSlug = activeProject.repoSlug,
+                            isGitHubSyncBusy = isGitHubSyncBusy,
                             accent = accent,
                             onGenerateCiCd = onGenerateCiCd,
                             onRefreshGitHub = onRefreshGitHub,
+                            onPullFromGitHub = onPullFromGitHub,
+                            onOpenPushDialog = { showPushDialog = true },
                             modifier = Modifier.fillMaxSize().padding(12.dp)
                         )
                     }
@@ -243,6 +394,237 @@ fun ProjectsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNewFileDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showNewProjectDialog) {
+        var projName by remember { mutableStateOf("") }
+        var selectedTemplate by remember { mutableStateOf("Empty") }
+        var customPath by remember { mutableStateOf("") }
+        val templates = listOf("Empty", "C++20 / CMake", "Python / SymPy", "Kotlin / Android")
+
+        AlertDialog(
+            onDismissRequest = { showNewProjectDialog = false },
+            containerColor = CyberSurfaceCard,
+            title = { Text("New Agentic Project", color = accent) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = projName,
+                        onValueChange = { projName = it },
+                        label = { Text("Project Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("new_project_name_input"),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent)
+                    )
+                    Text("Starter Template", style = MaterialTheme.typography.labelSmall, color = accent)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        templates.forEach { tpl ->
+                            FilterChip(
+                                selected = selectedTemplate == tpl,
+                                onClick = { selectedTemplate = tpl },
+                                label = { Text(tpl, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customPath,
+                        onValueChange = { customPath = it },
+                        label = { Text("Optional Storage Path (e.g. /storage/emulated/0/LilithProjects/app)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreateProject(projName, selectedTemplate, customPath.ifBlank { null })
+                        showNewProjectDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
+                    modifier = Modifier.testTag("confirm_create_project_button")
+                ) {
+                    Text("Create Project")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewProjectDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showGitHubSyncDialog) {
+        var repoQuery by remember { mutableStateOf("") }
+        var branchInput by remember { mutableStateOf("main") }
+        var patDraft by remember { mutableStateOf("") }
+        var newRemoteName by remember { mutableStateOf(activeProject.name.lowercase().replace(Regex("[^a-z0-9-]+"), "-")) }
+        var pushOnNewRepo by remember { mutableStateOf(true) }
+
+        AlertDialog(
+            onDismissRequest = { showGitHubSyncDialog = false },
+            containerColor = CyberSurfaceCard,
+            title = { Text("GitHub Repo Browser & Clone", color = accent) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = patDraft,
+                        onValueChange = { patDraft = it },
+                        label = { Text("GitHub PAT (optional if saved in Vault)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { onLoadMyGitHubRepos(patDraft); patDraft = "" },
+                            border = BorderStroke(1.dp, accent),
+                            modifier = Modifier.weight(1f).testTag("github_load_repos_button")
+                        ) {
+                            Text("Load My Repos", style = MaterialTheme.typography.labelSmall, color = accent)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (repoQuery.contains("/")) {
+                                    onCloneGitHubRepo(repoQuery, branchInput)
+                                    showGitHubSyncDialog = false
+                                }
+                            },
+                            border = BorderStroke(1.dp, CyberCyan),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Clone owner/repo", style = MaterialTheme.typography.labelSmall, color = CyberCyan)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = repoQuery,
+                        onValueChange = { repoQuery = it },
+                        label = { Text("Filter repos or paste owner/repo") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = branchInput,
+                        onValueChange = { branchInput = it },
+                        label = { Text("Branch (blank = default)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val filteredRepos = remember(userGitHubRepos, repoQuery) {
+                        val q = repoQuery.trim()
+                        if (q.isBlank() || q.contains("/")) userGitHubRepos else userGitHubRepos.filter {
+                            it.fullName.contains(q, ignoreCase = true)
+                        }
+                    }
+                    if (filteredRepos.isNotEmpty()) {
+                        Surface(
+                            color = OledBlack,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth().height(150.dp)
+                        ) {
+                            LazyColumn(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                items(filteredRepos, key = { it.id }) { item ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(CyberSurfaceElevated, RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                onCloneGitHubRepo(item.fullName, item.defaultBranch)
+                                                showGitHubSyncDialog = false
+                                            }
+                                            .padding(8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(item.fullName, style = MaterialTheme.typography.labelLarge, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${item.defaultBranch} • ${if (item.private) "Private" else "Public"}", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        Text("Clone", style = MaterialTheme.typography.labelSmall, color = CyberCyan)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Or publish '${activeProject.name}' to a new GitHub repo:", style = MaterialTheme.typography.labelSmall, color = accent)
+                    OutlinedTextField(
+                        value = newRemoteName,
+                        onValueChange = { newRemoteName = it },
+                        label = { Text("New GitHub Repo Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = pushOnNewRepo, onCheckedChange = { pushOnNewRepo = it })
+                        Text("Push active project files immediately", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Button(
+                        onClick = {
+                            onCreateRemoteRepo(newRemoteName, "Synced via Lilith-OS Harness", true, pushOnNewRepo)
+                            showGitHubSyncDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Create & Link Remote Repo")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showGitHubSyncDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showPushDialog) {
+        var repoInput by remember(activeProject.repoSlug) { mutableStateOf(activeProject.repoSlug) }
+        var branchInput by remember(activeProject.branch) { mutableStateOf(activeProject.branch.ifBlank { "main" }) }
+        var commitMsg by remember { mutableStateOf("Update ${activeProject.name} via Lilith-OS Harness") }
+
+        AlertDialog(
+            onDismissRequest = { showPushDialog = false },
+            containerColor = CyberSurfaceCard,
+            title = { Text("Push Changes to GitHub", color = accent) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = repoInput,
+                        onValueChange = { repoInput = it },
+                        label = { Text("Target Repo (owner/repo)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = branchInput,
+                        onValueChange = { branchInput = it },
+                        label = { Text("Branch") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = commitMsg,
+                        onValueChange = { commitMsg = it },
+                        label = { Text("Commit Message") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onPushToGitHub(commitMsg, repoInput, branchInput)
+                        showPushDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack)
+                ) {
+                    Text("Commit & Push")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPushDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -311,25 +693,33 @@ private fun ProjectFileTreePane(
 private fun ProjectEditorAndCiPane(
     editorContent: String,
     githubFeed: GitHubFeedState,
+    linkedRepoSlug: String,
+    isGitHubSyncBusy: Boolean,
     accent: Color,
     onUpdateContent: (String) -> Unit,
     onGenerateCiCd: () -> Unit,
-    onRefreshGitHub: () -> Unit
+    onRefreshGitHub: () -> Unit,
+    onPullFromGitHub: () -> Unit,
+    onOpenPushDialog: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             value = editorContent,
             onValueChange = onUpdateContent,
-            modifier = Modifier.weight(0.6f).fillMaxWidth(),
+            modifier = Modifier.weight(0.55f).fillMaxWidth(),
             textStyle = MaterialTheme.typography.labelLarge,
             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent)
         )
         GitHubFeedPane(
             githubFeed = githubFeed,
+            linkedRepoSlug = linkedRepoSlug,
+            isGitHubSyncBusy = isGitHubSyncBusy,
             accent = accent,
             onGenerateCiCd = onGenerateCiCd,
             onRefreshGitHub = onRefreshGitHub,
-            modifier = Modifier.weight(0.4f).fillMaxWidth()
+            onPullFromGitHub = onPullFromGitHub,
+            onOpenPushDialog = onOpenPushDialog,
+            modifier = Modifier.weight(0.45f).fillMaxWidth()
         )
     }
 }
@@ -337,31 +727,59 @@ private fun ProjectEditorAndCiPane(
 @Composable
 private fun GitHubFeedPane(
     githubFeed: GitHubFeedState,
+    linkedRepoSlug: String,
+    isGitHubSyncBusy: Boolean,
     accent: Color,
     onGenerateCiCd: () -> Unit,
     onRefreshGitHub: () -> Unit,
+    onPullFromGitHub: () -> Unit,
+    onOpenPushDialog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onRefreshGitHub,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
-                    modifier = Modifier.weight(1f).testTag("refresh_github_button")
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (githubFeed.isLoading) "Syncing..." else "Sync GitHub")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onPullFromGitHub,
+                        enabled = !isGitHubSyncBusy && linkedRepoSlug.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = CyberCyan, contentColor = OledBlack),
+                        modifier = Modifier.weight(1f).testTag("github_pull_button")
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Pull Repo")
+                    }
+                    Button(
+                        onClick = onOpenPushDialog,
+                        enabled = !isGitHubSyncBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
+                        modifier = Modifier.weight(1f).testTag("github_push_button")
+                    ) {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Push to GitHub")
+                    }
                 }
-                OutlinedButton(
-                    onClick = onGenerateCiCd,
-                    border = BorderStroke(1.dp, accent),
-                    modifier = Modifier.weight(1f).testTag("gen_cicd_button")
-                ) {
-                    Icon(Icons.Rounded.Build, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Gen CI/CD YAML", color = accent)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onRefreshGitHub,
+                        border = BorderStroke(1.dp, accent),
+                        modifier = Modifier.weight(1f).testTag("refresh_github_button")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (githubFeed.isLoading) "Loading..." else "Refresh Feed", color = accent)
+                    }
+                    OutlinedButton(
+                        onClick = onGenerateCiCd,
+                        border = BorderStroke(1.dp, accent),
+                        modifier = Modifier.weight(1f).testTag("gen_cicd_button")
+                    ) {
+                        Icon(Icons.Rounded.Build, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Gen CI/CD YAML", color = accent)
+                    }
                 }
             }
         }

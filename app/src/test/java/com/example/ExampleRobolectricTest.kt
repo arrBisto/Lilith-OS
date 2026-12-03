@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.LilithDatabase
 import kotlinx.coroutines.runBlocking
@@ -108,6 +109,20 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("orbital_node_models").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("scan_local_models_button").assertIsDisplayed()
+
+    // Back to Dashboard -> Projects tab (Multi-project & GitHub Sync)
+    composeRule.onNodeWithTag("home_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("orbital_node_projects").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("project_selector_chip").assertIsDisplayed()
+    composeRule.onNodeWithTag("github_browse_repos_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("new_project_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("new_project_name_input").performTextInput("BrainTestRepo")
+    composeRule.onNodeWithTag("confirm_create_project_button").performClick()
+    advanceTimeAndWait(250L)
+    composeRule.onNodeWithText("BrainTestRepo").assertIsDisplayed()
 
     // Back to Dashboard -> Settings tab
     composeRule.onNodeWithTag("home_button").performClick()

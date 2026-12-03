@@ -52,6 +52,8 @@ data class BrainInferRequestEnvelope(
     val soulBanterEnabled: Boolean,
     val thermalThrottled: Boolean,
     val allowDeviceActions: Boolean = false,
+    val activeProjectName: String = "",
+    val workspaceRoot: String = "",
     val loopBreakerMaxAttempts: Int = 3,
     val activeBotName: String,
     val activeBotPrompt: String,
@@ -147,5 +149,8 @@ data class BrainInboundEvent(
     val imagePath: String? = null,
     val width: Int? = null,
     val height: Int? = null,
-    val prompt: String? = null
+    val prompt: String? = null,
+    // WORKSPACE_WRITE fields
+    val path: String? = null,
+    val content: String? = null
 )
