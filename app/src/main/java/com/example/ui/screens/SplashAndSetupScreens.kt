@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -174,10 +179,14 @@ fun FirstRunSetupWizardScreen(
     onMapFolder: (String, android.net.Uri?) -> Unit,
     onBootstrap: (String, String) -> Unit
 ) {
+    val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
     var apiKeyName by remember { mutableStateOf("OPENAI_OR_CUSTOM_KEY") }
     var apiKeyValue by remember { mutableStateOf("") }
     var permissionsGranted by remember { mutableStateOf(false) }
+    var allFilesGranted by remember {
+        mutableStateOf(runCatching { Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager() }.getOrDefault(false))
+    }
 
     val permissionsToRequest = remember {
         buildList {
@@ -292,6 +301,41 @@ fun FirstRunSetupWizardScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = if (permissionsGranted) "Permissions Granted" else "Request Mic & Notification Access",
+                                color = accent
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                    val launched = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                                    if (!launched) {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                                }
+                                allFilesGranted = runCatching { Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager() }.getOrDefault(false)
+                            },
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.75f)),
+                            modifier = Modifier.testTag("grant_all_files_access_button")
+                        ) {
+                            Icon(
+                                imageVector = if (allFilesGranted) Icons.Rounded.CheckCircle else Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (allFilesGranted) "All Files Access Granted (/Download)" else "Grant All Files Access (Downloads GGUF/VRM)",
                                 color = accent
                             )
                         }

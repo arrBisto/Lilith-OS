@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -28,7 +29,9 @@ data class BrainHarnessHooks(
     val onVaultRequest: suspend (alias: String) -> String?,
     val onDynamicTabSchema: (title: String, schemaJson: String) -> Unit,
     val onScratchpadUpdate: (text: String) -> Unit,
-    val onGotchaRecord: (GotchaEntity) -> Unit
+    val onGotchaRecord: (GotchaEntity) -> Unit,
+    val onActionRequest: suspend (request: BrainActionRequest) -> BrainActionResponseOutbound,
+    val onImageGenerated: (image: BrainGeneratedImageEvent) -> Unit
 )
 
 /**
@@ -42,6 +45,9 @@ class UnixDomainBrainClient(private val context: Context) {
 
     private val inferAdapter = moshi.adapter(BrainInferRequestEnvelope::class.java)
     private val simpleAdapter = moshi.adapter(BrainSimpleOutbound::class.java)
+    private val actionRespAdapter = moshi.adapter(BrainActionResponseOutbound::class.java)
+    private val voicePrewarmAdapter = moshi.adapter(BrainVoicePrewarmOutbound::class.java)
+    private val harnessActivityAdapter = moshi.adapter(BrainHarnessActivityOutbound::class.java)
     private val inboundAdapter = moshi.adapter(BrainInboundEvent::class.java)
 
     private val _connectionState = MutableStateFlow(BrainConnectionState())
@@ -222,6 +228,50 @@ class UnixDomainBrainClient(private val context: Context) {
                         )
                     }
 
+                    "ACTION_REQUEST" -> {
+                        val reqId = event.requestId?.ifBlank { null } ?: envelope.requestId
+                        val actId = event.actionId?.ifBlank { null } ?: "act_${System.nanoTime()}"
+                        val actType = event.actionType.orEmpty()
+                        val req = BrainActionRequest(
+                            requestId = reqId,
+                            actionId = actId,
+                            actionType = actType,
+                            target = event.target.orEmpty(),
+                            textOrUrl = event.textOrUrl.orEmpty(),
+                            x = event.x ?: -1,
+                            y = event.y ?: -1
+                        )
+                        val response = withTimeoutOrNull(44_000L) {
+                            hooks.onActionRequest(req)
+                        } ?: BrainActionResponseOutbound(
+                            requestId = reqId,
+                            actionId = actId,
+                            actionType = actType,
+                            approved = false,
+                            ok = false,
+                            observation = "User confirmation timed out after 44s"
+                        )
+                        writer.write(actionRespAdapter.toJson(response))
+                        writer.newLine()
+                        writer.flush()
+                    }
+
+                    "IMAGE_GENERATED" -> {
+                        val path = event.imagePath.orEmpty()
+                        if (path.isNotBlank()) {
+                            hooks.onImageGenerated(
+                                BrainGeneratedImageEvent(
+                                    requestId = event.requestId?.ifBlank { null } ?: envelope.requestId,
+                                    modelPath = event.modelPath.orEmpty(),
+                                    imagePath = path,
+                                    width = event.width ?: 512,
+                                    height = event.height ?: 512,
+                                    prompt = event.prompt.orEmpty()
+                                )
+                            )
+                        }
+                    }
+
                     "TASK_COMPLETED" -> {
                         _connectionState.value = _connectionState.value.copy(
                             status = BrainLinkStatus.CONNECTED,
@@ -249,6 +299,49 @@ class UnixDomainBrainClient(private val context: Context) {
             runCatching { sock.close() }
         }
     }.flowOn(Dispatchers.IO)
+
+    suspend fun sendVoicePrewarm(
+        socketName: String,
+        botName: String,
+        modelId: String,
+        thermalThrottled: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        val payload = voicePrewarmAdapter.toJson(
+            BrainVoicePrewarmOutbound(
+                botName = botName,
+                modelId = modelId,
+                thermalThrottled = thermalThrottled
+            )
+        )
+        sendOneWayEvent(socketName, payload)
+    }
+
+    suspend fun sendHarnessActivity(
+        socketName: String,
+        building: Boolean,
+        charging: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        val payload = harnessActivityAdapter.toJson(
+            BrainHarnessActivityOutbound(
+                building = building,
+                charging = charging
+            )
+        )
+        sendOneWayEvent(socketName, payload)
+    }
+
+    private fun sendOneWayEvent(socketName: String, jsonLine: String): Boolean {
+        val cleanName = socketName.trim().ifBlank { "lilith_brain_uds" }
+        return runCatching {
+            openSocket(cleanName, timeoutMs = 450).use { sock ->
+                val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+                writer.write(jsonLine)
+                writer.newLine()
+                writer.flush()
+            }
+            true
+        }.getOrDefault(false)
+    }
 
     fun cancelActiveTask(socketName: String, requestId: String? = null) {
         val sock = activeSocket ?: return

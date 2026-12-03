@@ -72,9 +72,13 @@ class ExampleRobolectricTest {
     // Dashboard centerpiece is live and responsive
     composeRule.onNodeWithTag("dashboard_center_hub").assertIsDisplayed()
 
-    // Verify skills didn't duplicate on startup
-    val skillCount = runBlocking { LilithDatabase.getInstance(context).harnessDao().countSkills() }
+    // Verify skills didn't duplicate on startup & new SD/Vision models are seeded
+    val (skillCount, hasAnythingV5) = runBlocking {
+      val dao = LilithDatabase.getInstance(context).harnessDao()
+      dao.countSkills() to dao.getAllModelIds().contains("anything-v5.q4_1.gguf")
+    }
     assertEquals(13, skillCount)
+    assertEquals(true, hasAnythingV5)
 
     // Skills tab
     composeRule.onNodeWithTag("orbital_node_skills").performClick()
@@ -88,13 +92,22 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("orbital_node_chat").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("chatbox_send_button").assertIsDisplayed()
+    composeRule.onNodeWithText("Actions: OFF").assertIsDisplayed()
 
-    // Back to Dashboard -> Avatar tab
+    // Back to Dashboard -> Avatar tab (verifies safe Hologram Fallback in JVM/Robolectric)
     composeRule.onNodeWithTag("home_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("orbital_node_avatar").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("avatar_open_voice_chat_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_renderer_badge").assertIsDisplayed()
+
+    // Back to Dashboard -> Models tab
+    composeRule.onNodeWithTag("home_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("orbital_node_models").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("scan_local_models_button").assertIsDisplayed()
 
     // Back to Dashboard -> Settings tab
     composeRule.onNodeWithTag("home_button").performClick()

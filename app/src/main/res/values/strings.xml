@@ -5,4 +5,5 @@
     <string name="home_button_desc">Return to 3D Radial Dashboard</string>
     <string name="wizard_title">LILITH-OS // HARNESS INITIALIZATION</string>
     <string name="firebase_notice">AI inference is running in offline sample mode. Enable Firebase in AI Studio to connect Gemini via Firebase AI Logic.</string>
+    <string name="accessibility_service_desc">Optional Lilith-OS Device Action bridge for user-confirmed screen dumps and taps requested by the C++ Brain.</string>
 </resources>

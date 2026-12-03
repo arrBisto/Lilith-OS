@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.example.service.LilithAccessibilityService
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -125,6 +132,7 @@ fun SettingsScreen(
     onSetSoulBanter: (Boolean) -> Unit,
     onSetBrainBridgeConfig: (Boolean, String) -> Unit,
     onPingBrainUds: () -> Unit,
+    onSetAllowDeviceActions: (Boolean) -> Unit,
     onSaveSecret: (String, String) -> Unit,
     onDeleteSecret: (String) -> Unit,
     onToggleNodeVisibility: (String) -> Unit,
@@ -134,6 +142,7 @@ fun SettingsScreen(
     onSetKeepAwakeTask: (String, Boolean) -> Unit,
     onSetScreenOn: (Boolean) -> Unit
 ) {
+    val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
     var searchQuery by remember { mutableStateOf("") }
     var expandedSection by remember { mutableStateOf<String?>("UI & Themes") }
@@ -417,6 +426,20 @@ fun SettingsScreen(
                                 }
                             }
                             SettingSwitchRow("API-to-GGUF Offline Failover", settings.aiFailoverEnabled, accent, onSetAiFailover)
+                            SettingSwitchRow("Device Actions Bridge (Screen & Web)", settings.allowDeviceActions, accent, onSetAllowDeviceActions)
+                            val accEnabled = remember(expandedSection) {
+                                LilithAccessibilityService.isEnabledInSettings(context)
+                            }
+                            OutlinedButton(
+                                onClick = { LilithAccessibilityService.openAccessibilitySettings(context) },
+                                border = BorderStroke(1.dp, accent),
+                                modifier = Modifier.fillMaxWidth().testTag("open_accessibility_settings_button")
+                            ) {
+                                Text(
+                                    text = if (accEnabled) "Accessibility Service: CONNECTED (Manage)" else "Enable Lilith Accessibility Service",
+                                    color = accent
+                                )
+                            }
                             Text("Default Swarm Bot Count: ${settings.swarmDefaultBots}", style = MaterialTheme.typography.bodyMedium)
                             Slider(
                                 value = settings.swarmDefaultBots.toFloat(),
@@ -503,6 +526,33 @@ fun SettingsScreen(
                         }
 
                         "Directories" -> {
+                            val hasAllFiles = runCatching { Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager() }.getOrDefault(false)
+                            OutlinedButton(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        val intent = Intent(
+                                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                            Uri.parse("package:${context.packageName}")
+                                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                        val launched = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                                        if (!launched) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                border = BorderStroke(1.dp, accent),
+                                modifier = Modifier.fillMaxWidth().testTag("settings_all_files_button")
+                            ) {
+                                Text(
+                                    text = if (hasAllFiles) "All Files Access: GRANTED" else "Grant All Files Access (/Download GGUF & VRM)",
+                                    color = accent
+                                )
+                            }
                             DirectoryRow("Offline Models (GGUF)", settings.modelsDirUri, accent) { modelsPicker.launch(null) }
                             DirectoryRow("3D Avatars (VRM/GLTF)", settings.avatarsDirUri, accent) { avatarsPicker.launch(null) }
                             DirectoryRow("Native Extensions", settings.extensionsDirUri, accent) { extPicker.launch(null) }

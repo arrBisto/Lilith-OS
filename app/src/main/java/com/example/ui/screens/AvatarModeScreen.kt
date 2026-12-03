@@ -104,9 +104,18 @@ import com.example.ui.theme.OledBlack
 import java.util.Locale
 import kotlin.math.sin
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import com.example.ui.components.FilamentAvatarStage
+
 @Composable
 fun AvatarModeScreen(
     avatarFileName: String?,
+    availableAvatarPaths: List<String>,
     isLipSyncing: Boolean,
     isOpenVoiceChat: Boolean,
     isTtsSpeaking: Boolean,
@@ -119,6 +128,9 @@ fun AvatarModeScreen(
     isThermalThrottled: Boolean,
     onHomeClick: () -> Unit,
     onPickAvatarUri: (Uri?) -> Unit,
+    onSelectAvatarPath: (String?) -> Unit,
+    onRefreshAvatars: () -> Unit,
+    onPrewarmVoice: () -> Unit,
     onToggleOpenVoiceChat: (Boolean) -> Unit,
     onSetTtsSpeaking: (Boolean) -> Unit,
     onSubmitVoiceUtterance: (String) -> Unit,
@@ -129,8 +141,10 @@ fun AvatarModeScreen(
     val accent = MaterialTheme.colorScheme.primary
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    var yaw by remember { mutableFloatStateOf(0f) }
-    var pitch by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        onPrewarmVoice()
+        onRefreshAvatars()
+    }
 
     var hasMicPermission by remember {
         mutableStateOf(
@@ -420,20 +434,6 @@ fun AvatarModeScreen(
         onPickAvatarUri(uri)
     }
 
-    val infinite = rememberInfiniteTransition(label = "avatar_idle")
-    val breathe by infinite.animateFloat(
-        initialValue = -5f,
-        targetValue = 5f,
-        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Reverse),
-        label = "breathe"
-    )
-    val lipPulse by infinite.animateFloat(
-        initialValue = 0.2f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(150, easing = LinearEasing), RepeatMode.Reverse),
-        label = "lip_pulse"
-    )
-
     val stateStatusLabel = when {
         isPttHeld || isMicListening -> if (isOpenVoiceChat) "OPEN MIC // LISTENING TO YOU" else "PUSH-TO-TALK // LISTENING"
         isBrainBusy -> "LILITH THINKING..."
@@ -441,6 +441,8 @@ fun AvatarModeScreen(
         isOpenVoiceChat -> "OPEN VOICE CHAT READY"
         else -> "VOICE STANDBY // HOLD PTT OR ENABLE OPEN CHAT"
     }
+
+    val displayRigTitle = avatarFileName?.substringAfterLast('/')?.ifBlank { null } ?: "RIG: HOLOGRAM_CYBER_V2"
 
     Column(
         modifier = Modifier
@@ -451,18 +453,28 @@ fun AvatarModeScreen(
     ) {
         LilithTopBar(
             title = "Avatar Voice Chat",
-            subtitle = avatarFileName ?: "RIG: LILITH_CYBER_V2.VRM",
+            subtitle = displayRigTitle,
             isBrainBusy = isBrainBusy,
             isThermalThrottled = isThermalThrottled,
             onHomeClick = onHomeClick,
             trailingContent = {
+                IconButton(
+                    onClick = onRefreshAvatars,
+                    modifier = Modifier.testTag("refresh_avatars_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Scan Auto-Rig & Downloads Avatars",
+                        tint = accent
+                    )
+                }
                 IconButton(
                     onClick = { vrmPicker.launch(arrayOf("*/*")) },
                     modifier = Modifier.testTag("load_vrm_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = "Load VRM or GLTF Avatar",
+                        contentDescription = "Load VRM or GLB Avatar",
                         tint = accent
                     )
                 }
@@ -483,126 +495,62 @@ fun AvatarModeScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
         )
 
-        // 3D Interactive Avatar Stage
+        // Avatar Rig Selector Strip (Blender rigged_avatar.glb + Downloads VRM/GLB + Hologram Fallback)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = avatarFileName == null,
+                onClick = { onSelectAvatarPath(null) },
+                leadingIcon = {
+                    Icon(Icons.Rounded.ViewInAr, contentDescription = null, modifier = Modifier.size(15.dp))
+                },
+                label = { Text("Hologram Rig", style = MaterialTheme.typography.labelSmall) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = accent.copy(alpha = 0.2f),
+                    selectedLabelColor = accent
+                )
+            )
+            availableAvatarPaths.forEach { path ->
+                val shortName = path.substringAfterLast('/')
+                val isAutoRig = path.contains("rigged_avatar.glb")
+                FilterChip(
+                    selected = avatarFileName == path,
+                    onClick = { onSelectAvatarPath(path) },
+                    label = {
+                        Text(
+                            text = if (isAutoRig) "Auto-Rig: $shortName" else shortName,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = CyberCyan.copy(alpha = 0.2f),
+                        selectedLabelColor = CyberCyan
+                    )
+                )
+            }
+        }
+
+        // 3D Filament Stage with Automatic Compose Hologram Fallback
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        yaw = (yaw + dragAmount.x * 0.18f).coerceIn(-35f, 35f)
-                        pitch = (pitch - dragAmount.y * 0.18f).coerceIn(-25f, 25f)
-                    }
-                },
+                .fillMaxWidth(),
             contentAlignment = Alignment.Center
         ) {
-            // Audio-reactive Hologram Halo & Voice Waveform Ring
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val baseRadius = size.minDimension * 0.34f
-                val activeBoost = when {
-                    isMicListening -> micRmsLevel * 28f
-                    isTtsSpeaking || isLipSyncing -> lipPulse * 22f
-                    else -> 0f
-                }
-                val glowColor = if (isMicListening) accent else if (isTtsSpeaking || isLipSyncing) CyberCyan else accent
-
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(glowColor.copy(alpha = if (isMicListening || isTtsSpeaking) 0.34f else 0.2f), Color.Transparent),
-                        center = center,
-                        radius = size.minDimension * 0.48f
-                    ),
-                    radius = size.minDimension * 0.48f,
-                    center = center
-                )
-
-                drawCircle(
-                    color = glowColor.copy(alpha = if (isMicListening || isTtsSpeaking || isLipSyncing) 0.92f else 0.38f),
-                    radius = baseRadius + activeBoost * 0.45f,
-                    center = center,
-                    style = Stroke(width = if (isMicListening || isTtsSpeaking) 5f else 2.5f)
-                )
-
-                if (isMicListening || isTtsSpeaking || isLipSyncing) {
-                    val spokeCount = 32
-                    for (i in 0 until spokeCount) {
-                        val angle = (i.toFloat() / spokeCount) * 6.283185f
-                        val level = if (isMicListening) micRmsLevel else lipPulse
-                        val len = 10f + 22f * level * ((sin(angle * 4f + lipPulse * 6.28f) + 1f) * 0.5f)
-                        val rInner = baseRadius + 10f
-                        val rOuter = rInner + len
-                        drawLine(
-                            color = glowColor.copy(alpha = 0.8f),
-                            start = Offset(
-                                center.x + kotlin.math.cos(angle) * rInner,
-                                center.y + kotlin.math.sin(angle) * rInner
-                            ),
-                            end = Offset(
-                                center.x + kotlin.math.cos(angle) * rOuter,
-                                center.y + kotlin.math.sin(angle) * rOuter
-                            ),
-                            strokeWidth = 3f
-                        )
-                    }
-                }
-            }
-
-            // 3D-tilted Avatar Core + Lip-Sync Bar
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.graphicsLayer {
-                    rotationY = yaw
-                    rotationX = pitch
-                    translationY = breathe
-                }
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = OledBlack,
-                    border = BorderStroke(
-                        width = if (isMicListening || isTtsSpeaking) 3.dp else 2.dp,
-                        color = if (isTtsSpeaking) CyberCyan else accent
-                    ),
-                    modifier = Modifier.size(188.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.lilith_icon),
-                        contentDescription = "Lilith-OS Interactive Voice Avatar",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                // Real-time lip-sync / mic amplitude indicator bar
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val activeBars = 7
-                    for (i in 0 until activeBars) {
-                        val weightFactor = when {
-                            isTtsSpeaking || isLipSyncing -> ((sin(lipPulse * 6.28f + i * 0.9f) + 1f) * 0.5f)
-                            isMicListening -> micRmsLevel * ((sin(lipPulse * 4f + i) + 1f) * 0.5f)
-                            else -> 0.15f
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(6.dp)
-                                .height((6 + 18 * weightFactor).dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(
-                                    when {
-                                        isTtsSpeaking || isLipSyncing -> CyberCyan
-                                        isMicListening -> accent
-                                        else -> accent.copy(alpha = 0.35f)
-                                    }
-                                )
-                        )
-                    }
-                }
-            }
+            FilamentAvatarStage(
+                avatarSource = avatarFileName,
+                isMicListening = isMicListening,
+                isTtsSpeaking = isTtsSpeaking,
+                isLipSyncing = isLipSyncing,
+                micRmsLevel = micRmsLevel,
+                accent = accent
+            )
         }
 
         // Voice State Badge & Live Conversation Transcript Box

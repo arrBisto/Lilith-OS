@@ -571,7 +571,8 @@ fun ModelsScreen(
     isBrainBusy: Boolean,
     onHomeClick: () -> Unit,
     onSelectModel: (String) -> Unit,
-    onToggleDownload: (ModelConfigEntity) -> Unit
+    onToggleDownload: (ModelConfigEntity) -> Unit,
+    onScanLocalModels: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
     Column(
@@ -582,10 +583,22 @@ fun ModelsScreen(
     ) {
         LilithTopBar(
             title = "Models & Inference",
-            subtitle = "OFFLINE GGUF & ONLINE APIs",
+            subtitle = "OFFLINE GGUF, SD & ONLINE APIs",
             isBrainBusy = isBrainBusy,
             isThermalThrottled = telemetry.isThermalThrottled,
-            onHomeClick = onHomeClick
+            onHomeClick = onHomeClick,
+            trailingContent = {
+                IconButton(
+                    onClick = onScanLocalModels,
+                    modifier = Modifier.testTag("scan_local_models_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Scan Downloads Folder for GGUF Models",
+                        tint = accent
+                    )
+                }
+            }
         )
 
         LazyColumn(

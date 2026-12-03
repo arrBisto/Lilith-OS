@@ -12,6 +12,7 @@ data class ChatMessageEntity(
     val botName: String = "Lilith Core",
     val isQueued: Boolean = false,
     val attachmentsSummary: String = "",
+    val imagePath: String = "",
     val timestamp: Long = System.currentTimeMillis()
 )
 

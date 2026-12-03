@@ -51,6 +51,7 @@ data class BrainInferRequestEnvelope(
     val swarmMode: String,
     val soulBanterEnabled: Boolean,
     val thermalThrottled: Boolean,
+    val allowDeviceActions: Boolean = false,
     val loopBreakerMaxAttempts: Int = 3,
     val activeBotName: String,
     val activeBotPrompt: String,
@@ -72,8 +73,55 @@ data class BrainSimpleOutbound(
 )
 
 @JsonClass(generateAdapter = true)
+data class BrainActionResponseOutbound(
+    val type: String = "ACTION_RESPONSE",
+    val requestId: String,
+    val actionId: String,
+    val actionType: String,
+    val approved: Boolean,
+    val ok: Boolean,
+    val observation: String,
+    val screenshotPath: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class BrainVoicePrewarmOutbound(
+    val type: String = "VOICE_PREWARM",
+    val botName: String,
+    val modelId: String,
+    val thermalThrottled: Boolean
+)
+
+@JsonClass(generateAdapter = true)
+data class BrainHarnessActivityOutbound(
+    val type: String = "HARNESS_ACTIVITY",
+    val building: Boolean,
+    val charging: Boolean
+)
+
+data class BrainActionRequest(
+    val requestId: String,
+    val actionId: String,
+    val actionType: String, // screen_dump | screen_tap | web_click | web_fetch
+    val target: String,
+    val textOrUrl: String,
+    val x: Int = -1,
+    val y: Int = -1
+)
+
+data class BrainGeneratedImageEvent(
+    val requestId: String,
+    val modelPath: String,
+    val imagePath: String,
+    val width: Int,
+    val height: Int,
+    val prompt: String
+)
+
+@JsonClass(generateAdapter = true)
 data class BrainInboundEvent(
     val type: String = "",
+    val requestId: String? = null,
     val engine: String? = null,
     val version: String? = null,
     val detail: String? = null,
@@ -86,5 +134,18 @@ data class BrainInboundEvent(
     val rootCause: String? = null,
     val mitigationRule: String? = null,
     val severity: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    // ACTION_REQUEST fields
+    val actionId: String? = null,
+    val actionType: String? = null,
+    val target: String? = null,
+    val textOrUrl: String? = null,
+    val x: Int? = null,
+    val y: Int? = null,
+    // IMAGE_GENERATED fields
+    val modelPath: String? = null,
+    val imagePath: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val prompt: String? = null
 )

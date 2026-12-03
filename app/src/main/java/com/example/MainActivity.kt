@@ -5,17 +5,31 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.HarnessViewModel
@@ -54,6 +68,7 @@ class MainActivity : ComponentActivity() {
             val isBrainBusy by vm.isBrainBusy.collectAsStateWithLifecycle()
             val brainStatus by vm.brainStatusLabel.collectAsStateWithLifecycle()
             val statusBanner by vm.statusBanner.collectAsStateWithLifecycle()
+            val pendingActionRequest by vm.pendingActionRequest.collectAsStateWithLifecycle()
 
             val accentColor = remember(settings.accentHue, settings.accentSaturation, settings.accentValue) {
                 Color.hsv(
@@ -129,6 +144,7 @@ class MainActivity : ComponentActivity() {
                                             pendingAttachments = pendingAttachments,
                                             reasoningMode = reasoningMode,
                                             includeRag = includeRag,
+                                            allowDeviceActions = settings.allowDeviceActions,
                                             telemetry = telemetry,
                                             isBrainBusy = isBrainBusy,
                                             onHomeClick = vm::navigateToDashboard,
@@ -136,6 +152,7 @@ class MainActivity : ComponentActivity() {
                                             onSwitchOfflineOnline = vm::switchOnlineOfflineMode,
                                             onCycleReasoningMode = vm::setReasoningMode,
                                             onToggleRag = vm::toggleIncludeRag,
+                                            onToggleAllowDeviceActions = vm::setAllowDeviceActions,
                                             onAttachPhoto = vm::attachPhoto,
                                             onAttachFile = vm::attachFile,
                                             onRemoveAttachment = vm::removeAttachment,
@@ -188,6 +205,7 @@ class MainActivity : ComponentActivity() {
 
                                     HarnessTab.AVATAR -> {
                                         val avatarUri by vm.avatarModelUri.collectAsStateWithLifecycle()
+                                        val availableAvatars by vm.availableAvatarPaths.collectAsStateWithLifecycle()
                                         val lipSync by vm.isAvatarLipSyncing.collectAsStateWithLifecycle()
                                         val isOpenVoiceChat by vm.isOpenVoiceChat.collectAsStateWithLifecycle()
                                         val isTtsSpeaking by vm.isAvatarTtsSpeaking.collectAsStateWithLifecycle()
@@ -197,6 +215,7 @@ class MainActivity : ComponentActivity() {
                                         val latestSpeechTurn by vm.avatarSpeechTurn.collectAsStateWithLifecycle()
                                         AvatarModeScreen(
                                             avatarFileName = avatarUri,
+                                            availableAvatarPaths = availableAvatars,
                                             isLipSyncing = lipSync,
                                             isOpenVoiceChat = isOpenVoiceChat,
                                             isTtsSpeaking = isTtsSpeaking,
@@ -209,6 +228,9 @@ class MainActivity : ComponentActivity() {
                                             isThermalThrottled = telemetry.isThermalThrottled,
                                             onHomeClick = vm::navigateToDashboard,
                                             onPickAvatarUri = vm::setAvatarModelUri,
+                                            onSelectAvatarPath = vm::selectAvatarPath,
+                                            onRefreshAvatars = vm::refreshAvailableAvatars,
+                                            onPrewarmVoice = vm::prewarmVoice,
                                             onToggleOpenVoiceChat = vm::setOpenVoiceChat,
                                             onSetTtsSpeaking = vm::setAvatarTtsSpeaking,
                                             onSubmitVoiceUtterance = vm::submitAvatarVoiceUtterance,
@@ -290,7 +312,8 @@ class MainActivity : ComponentActivity() {
                                             isBrainBusy = isBrainBusy,
                                             onHomeClick = vm::navigateToDashboard,
                                             onSelectModel = vm::selectModel,
-                                            onToggleDownload = vm::toggleModelDownload
+                                            onToggleDownload = vm::toggleModelDownload,
+                                            onScanLocalModels = vm::scanLocalModelsDirectory
                                         )
                                     }
 
@@ -380,6 +403,7 @@ class MainActivity : ComponentActivity() {
                                             onSetSoulBanter = vm::setSoulBanter,
                                             onSetBrainBridgeConfig = vm::setBrainBridgeConfig,
                                             onPingBrainUds = vm::pingBrainUds,
+                                            onSetAllowDeviceActions = vm::setAllowDeviceActions,
                                             onSaveSecret = vm::saveVaultSecret,
                                             onDeleteSecret = vm::deleteVaultSecret,
                                             onToggleNodeVisibility = vm::toggleDashboardNodeVisibility,
@@ -392,6 +416,68 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                        }
+
+                        pendingActionRequest?.let { req ->
+                            AlertDialog(
+                                onDismissRequest = { vm.resolvePendingDeviceAction(false) },
+                                containerColor = com.example.ui.theme.CyberSurfaceCard,
+                                title = {
+                                    Text(
+                                        text = "CONFIRM DEVICE ACTION",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = accentColor,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "The C++ Brain requested an external device/web action:",
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        Surface(
+                                            color = OledBlack,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f))
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text("Type: ${req.actionType}", style = MaterialTheme.typography.labelLarge, color = accentColor)
+                                                if (req.target.isNotBlank()) {
+                                                    Text("Target: ${req.target}", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                if (req.textOrUrl.isNotBlank()) {
+                                                    Text("URL/Text: ${req.textOrUrl}", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                if (req.x >= 0 && req.y >= 0) {
+                                                    Text("Coords: (${req.x}, ${req.y})", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = { vm.resolvePendingDeviceAction(true) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = OledBlack),
+                                        modifier = Modifier.testTag("approve_device_action_button")
+                                    ) {
+                                        Text("Approve Action")
+                                    }
+                                },
+                                dismissButton = {
+                                    OutlinedButton(
+                                        onClick = { vm.resolvePendingDeviceAction(false) },
+                                        border = BorderStroke(1.dp, com.example.ui.theme.CyberDanger),
+                                        modifier = Modifier.testTag("deny_device_action_button")
+                                    ) {
+                                        Text("Deny", color = com.example.ui.theme.CyberDanger)
+                                    }
+                                }
+                            )
                         }
                     }
                 }

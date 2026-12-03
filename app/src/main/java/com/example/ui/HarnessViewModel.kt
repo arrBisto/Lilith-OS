@@ -3,6 +3,8 @@ package com.example.ui
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.compose.ui.graphics.Color
@@ -10,7 +12,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiRepository
 import com.example.data.ai.AiRequestContext
+import com.example.data.ai.BrainActionRequest
+import com.example.data.ai.BrainActionResponseOutbound
 import com.example.data.ai.BrainConnectionState
+import com.example.data.ai.BrainGeneratedImageEvent
 import com.example.data.ai.BrainHarnessHooks
 import com.example.data.ai.ChatAttachment
 import com.example.data.ai.HybridBrainAiRepository
@@ -24,8 +29,8 @@ import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DirectiveRuleEntity
 import com.example.data.local.DynamicTabEntity
 import com.example.data.local.GotchaEntity
-import com.example.data.local.HarnessSettingsState
 import com.example.data.local.HarnessPreferences
+import com.example.data.local.HarnessSettingsState
 import com.example.data.local.KeystoreStatus
 import com.example.data.local.KeystoreVaultManager
 import com.example.data.local.LilithDatabase
@@ -38,10 +43,13 @@ import com.example.data.workspace.ProotWorkspaceManager
 import com.example.data.workspace.WorkspaceFileNode
 import com.example.service.DeviceTelemetry
 import com.example.service.HarnessKeepAwakeService
+import com.example.service.LilithAccessibilityService
 import com.example.service.SystemTelemetryMonitor
+import com.example.service.WebActionExecutor
 import com.example.ui.model.AppScreen
 import com.example.ui.model.HarnessTab
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,7 +61,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 
 data class TerminalLine(
@@ -85,6 +95,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     val workspace = ProotWorkspaceManager(appContext)
     private val githubRepo = GitHubRepository()
     private val telemetryMonitor = SystemTelemetryMonitor(appContext)
+    private val webActionExecutor = WebActionExecutor(appContext)
     private val udsBrainClient = UnixDomainBrainClient(appContext)
     val brainConnectionState: StateFlow<BrainConnectionState> = udsBrainClient.connectionState
     val aiRepository: AiRepository = HybridBrainAiRepository(udsBrainClient, ::buildBrainHooks)
@@ -190,6 +201,9 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val _avatarModelUri = MutableStateFlow<String?>(null)
     val avatarModelUri: StateFlow<String?> = _avatarModelUri.asStateFlow()
 
+    private val _availableAvatarPaths = MutableStateFlow<List<String>>(emptyList())
+    val availableAvatarPaths: StateFlow<List<String>> = _availableAvatarPaths.asStateFlow()
+
     private val _isAvatarLipSyncing = MutableStateFlow(false)
     val isAvatarLipSyncing: StateFlow<Boolean> = _isAvatarLipSyncing.asStateFlow()
 
@@ -216,6 +230,12 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     private val _includeRagContext = MutableStateFlow(true)
     val includeRagContext: StateFlow<Boolean> = _includeRagContext.asStateFlow()
+
+    private val _pendingActionRequest = MutableStateFlow<BrainActionRequest?>(null)
+    val pendingActionRequest: StateFlow<BrainActionRequest?> = _pendingActionRequest.asStateFlow()
+
+    private var pendingActionDeferred: CompletableDeferred<Boolean>? = null
+    private var lastReportedCharging: Boolean? = null
 
     private var heartbeatJob: Job? = null
     private var activeInferenceJob: Job? = null
@@ -354,6 +374,46 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                     isDownloaded = true,
                     isSelected = false,
                     vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "anything-v5.q4_1.gguf",
+                    name = "Anything V5 (SD Q4_1)",
+                    provider = "GGUF Offline",
+                    parameterSize = "SD 1.5 / ImgGen",
+                    quantization = "Q4_1",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 2400
+                ),
+                ModelConfigEntity(
+                    id = "stable-diffusion-v1-5-pruned-emaonly-Q4_0.gguf",
+                    name = "Stable Diffusion v1.5 (Q4_0)",
+                    provider = "GGUF Offline",
+                    parameterSize = "SD 1.5 / ImgGen",
+                    quantization = "Q4_0",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 2100
+                ),
+                ModelConfigEntity(
+                    id = "Qwen3.5-4B",
+                    name = "Qwen 3.5 4B (Multimodal/mmproj)",
+                    provider = "GGUF Offline",
+                    parameterSize = "4B + mmproj",
+                    quantization = "Q4_K_M",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 2900
+                ),
+                ModelConfigEntity(
+                    id = "Gemma-4-E4B",
+                    name = "Gemma 4 E4B (Vision/mmproj)",
+                    provider = "GGUF Offline",
+                    parameterSize = "E4B + mmproj",
+                    quantization = "Q4_K_M",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 3200
                 )
             )
             for (m in extras) {
@@ -367,8 +427,20 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private fun refreshTelemetryLoop() {
         viewModelScope.launch {
             while (true) {
-                _telemetry.value = withContext(Dispatchers.IO) {
+                val nextTelemetry = withContext(Dispatchers.IO) {
                     telemetryMonitor.readTelemetry()
+                }
+                _telemetry.value = nextTelemetry
+                val currentSettings = settings.value
+                if (currentSettings.udsBridgeEnabled && lastReportedCharging != nextTelemetry.isCharging) {
+                    lastReportedCharging = nextTelemetry.isCharging
+                    launch(Dispatchers.IO) {
+                        udsBrainClient.sendHarnessActivity(
+                            socketName = currentSettings.udsSocketName,
+                            building = false,
+                            charging = nextTelemetry.isCharging
+                        )
+                    }
                 }
                 delay(5000L)
             }
@@ -441,32 +513,37 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _wizardBusy.value = true
             _wizardLogs.value = emptyList()
-            val steps = listOf(
-                "[INIT] Checking hardware capabilities (aarch64 / NEON)...",
-                "[VAULT] Initializing AndroidKeyStore AES-256-GCM master key...",
-                "[PROOT] Mounting ${settings.value.prootDistro} sandbox rootfs...",
-                "[REA] Staging github.com/morluto/rea CLI bridge -> /opt/rea",
-                "[CRAFT] Registering storytold/craft-anything aarch64 wrapper...",
-                "[SECCOMP] Applying libseccomp syscall filter (ephemeral no-net)...",
-                "[WATCHDOG] Starting TASK_HEARTBEAT monitor & Gotcha DB..."
-            )
-            for (line in steps) {
-                _wizardLogs.value = _wizardLogs.value + line
-                delay(220L)
-            }
-            if (initialApiKeyName.isNotBlank() && initialApiKeyValue.isNotBlank()) {
-                val res = vault.saveSecret(initialApiKeyName, initialApiKeyValue)
-                _wizardLogs.value = _wizardLogs.value + if (res.isSuccess) {
-                    "[VAULT] Encrypted secret '$initialApiKeyName' stored in AndroidKeyStore."
-                } else {
-                    "[VAULT] Error: ${res.exceptionOrNull()?.message}"
+            emitHarnessActivity(building = true)
+            try {
+                val steps = listOf(
+                    "[INIT] Checking hardware capabilities (aarch64 / NEON)...",
+                    "[VAULT] Initializing AndroidKeyStore AES-256-GCM master key...",
+                    "[PROOT] Mounting ${settings.value.prootDistro} sandbox rootfs...",
+                    "[REA] Staging github.com/morluto/rea CLI bridge -> /opt/rea",
+                    "[CRAFT] Registering storytold/craft-anything aarch64 wrapper...",
+                    "[SECCOMP] Applying libseccomp syscall filter (ephemeral no-net)...",
+                    "[WATCHDOG] Starting TASK_HEARTBEAT monitor & Gotcha DB..."
+                )
+                for (line in steps) {
+                    _wizardLogs.value = _wizardLogs.value + line
+                    delay(220L)
                 }
+                if (initialApiKeyName.isNotBlank() && initialApiKeyValue.isNotBlank()) {
+                    val res = vault.saveSecret(initialApiKeyName, initialApiKeyValue)
+                    _wizardLogs.value = _wizardLogs.value + if (res.isSuccess) {
+                        "[VAULT] Encrypted secret '$initialApiKeyName' stored in AndroidKeyStore."
+                    } else {
+                        "[VAULT] Error: ${res.exceptionOrNull()?.message}"
+                    }
+                }
+                _wizardLogs.value = _wizardLogs.value + "[DONE] Lilith-OS Harness ready. Transitioning to 3D Radial Dashboard..."
+                delay(400L)
+                prefs.setSetupCompleted(true)
+                _currentScreen.value = AppScreen.Dashboard
+            } finally {
+                _wizardBusy.value = false
+                emitHarnessActivity(building = false)
             }
-            _wizardLogs.value = _wizardLogs.value + "[DONE] Lilith-OS Harness ready. Transitioning to 3D Radial Dashboard..."
-            delay(400L)
-            prefs.setSetupCompleted(true)
-            _wizardBusy.value = false
-            _currentScreen.value = AppScreen.Dashboard
         }
     }
 
@@ -636,6 +713,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             gotchas = gotchas.value,
             modelId = activeModel,
             thermalThrottled = _telemetry.value.isThermalThrottled,
+            allowDeviceActions = currentSettings.allowDeviceActions,
             scratchpad = currentSettings.activeScratchpad,
             swarmMode = currentSettings.swarmMode,
             soulBanterEnabled = currentSettings.soulBanterEnabled,
@@ -782,11 +860,73 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Avatar Mode & Voice Chat ---
+    // --- Avatar Mode, Filament 3D & Voice Chat ---
     fun setAvatarModelUri(uri: Uri?) {
         if (uri == null) return
-        _avatarModelUri.value = getFileNameFromUri(uri)
-        _statusBanner.value = "Loaded avatar model: ${_avatarModelUri.value}"
+        val fullUri = uri.toString()
+        _avatarModelUri.value = fullUri
+        viewModelScope.launch {
+            val label = withContext(Dispatchers.IO) { getFileNameFromUri(uri) }
+            _statusBanner.value = "Loaded avatar model: $label"
+        }
+    }
+
+    fun selectAvatarPath(pathOrUri: String?) {
+        haptic()
+        _avatarModelUri.value = pathOrUri
+        _statusBanner.value = if (pathOrUri.isNullOrBlank()) {
+            "Switched avatar to Compose Hologram fallback"
+        } else {
+            "Loaded Filament 3D avatar: ${pathOrUri.substringAfterLast('/')}"
+        }
+    }
+
+    fun refreshAvailableAvatars() {
+        viewModelScope.launch {
+            val customDir = settings.value.avatarsDirUri
+            val found = withContext(Dispatchers.IO) {
+                val results = linkedSetOf<String>()
+                val autoRigged = File("/tmp/lilith_os/avatars/rigged_avatar.glb")
+                if (autoRigged.exists() && autoRigged.canRead()) {
+                    results += autoRigged.absolutePath
+                }
+                val dirsToScan = buildList {
+                    add(File("/storage/emulated/0/Download/vrm models"))
+                    if (customDir.startsWith("/")) add(File(customDir))
+                    add(File(appContext.filesDir, "lilith_os/avatars"))
+                }
+                for (dir in dirsToScan) {
+                    if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                        dir.listFiles()?.forEach { file ->
+                            val ext = file.extension.lowercase()
+                            if (file.isFile && (ext == "glb" || ext == "vrm" || ext == "gltf")) {
+                                results += file.absolutePath
+                            }
+                        }
+                    }
+                }
+                results.toList()
+            }
+            _availableAvatarPaths.value = found
+            if (_avatarModelUri.value == null && found.isNotEmpty()) {
+                _avatarModelUri.value = found.first()
+            }
+        }
+    }
+
+    fun prewarmVoice() {
+        val currentSettings = settings.value
+        if (!currentSettings.udsBridgeEnabled) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val activeBotName = bots.value.firstOrNull { it.isActive }?.name ?: "Lilith Core"
+            val activeModelId = models.value.firstOrNull { it.isSelected }?.id ?: "Qwen3.5-4B"
+            udsBrainClient.sendVoicePrewarm(
+                socketName = currentSettings.udsSocketName,
+                botName = activeBotName,
+                modelId = activeModelId,
+                thermalThrottled = _telemetry.value.isThermalThrottled
+            )
+        }
     }
 
     fun setOpenVoiceChat(enabled: Boolean) {
@@ -852,12 +992,17 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     fun saveCurrentProjectFile() {
         haptic()
         viewModelScope.launch {
-            val path = _selectedProjectFile.value
-            val res = workspace.writeFile(path, _projectEditorContent.value)
-            _statusBanner.value = if (res.isSuccess) {
-                "Saved $path (inotify detected write)"
-            } else {
-                "Save error: ${res.exceptionOrNull()?.message}"
+            emitHarnessActivity(building = true)
+            try {
+                val path = _selectedProjectFile.value
+                val res = workspace.writeFile(path, _projectEditorContent.value)
+                _statusBanner.value = if (res.isSuccess) {
+                    "Saved $path (inotify detected write)"
+                } else {
+                    "Save error: ${res.exceptionOrNull()?.message}"
+                }
+            } finally {
+                emitHarnessActivity(building = false)
             }
         }
     }
@@ -873,10 +1018,15 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     fun generateCiCdYaml() {
         haptic()
         viewModelScope.launch {
-            val yaml = workspace.generateCiCdWorkflow(settings.value.githubBranch)
-            _selectedProjectFile.value = ".github/workflows/lilith_ci.yml"
-            _projectEditorContent.value = yaml
-            _statusBanner.value = "Generated .github/workflows/lilith_ci.yml"
+            emitHarnessActivity(building = true)
+            try {
+                val yaml = workspace.generateCiCdWorkflow(settings.value.githubBranch)
+                _selectedProjectFile.value = ".github/workflows/lilith_ci.yml"
+                _projectEditorContent.value = yaml
+                _statusBanner.value = "Generated .github/workflows/lilith_ci.yml"
+            } finally {
+                emitHarnessActivity(building = false)
+            }
         }
     }
 
@@ -1073,6 +1223,60 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     fun toggleModelDownload(model: ModelConfigEntity) {
         haptic()
         viewModelScope.launch { dao.setModelDownloaded(model.id, !model.isDownloaded) }
+    }
+
+    fun scanLocalModelsDirectory() {
+        haptic()
+        viewModelScope.launch {
+            val configuredDir = settings.value.modelsDirUri
+            val discovered = withContext(Dispatchers.IO) {
+                val dirs = buildList {
+                    add(File("/storage/emulated/0/Download/Ai offline models"))
+                    if (configuredDir.startsWith("/")) add(File(configuredDir))
+                }
+                val allGguf = dirs
+                    .filter { it.exists() && it.isDirectory && it.canRead() }
+                    .flatMap { it.listFiles()?.toList().orEmpty() }
+                    .filter { it.isFile && it.extension.equals("gguf", ignoreCase = true) }
+                    .distinctBy { it.name }
+                val hasMmproj = allGguf.any { it.name.startsWith("mmproj", ignoreCase = true) }
+                val primaryFiles = allGguf.filterNot { it.name.startsWith("mmproj", ignoreCase = true) }
+                val existingIds = dao.getAllModelIds().toSet()
+                var addedCount = 0
+                for (file in primaryFiles) {
+                    if (!existingIds.contains(file.name)) {
+                        val sizeMb = (file.length() / (1024L * 1024L)).toInt().coerceAtLeast(256)
+                        val isSd = file.name.contains("diffusion", true) || file.name.contains("anything", true)
+                        val quant = Regex("(Q[0-9]_[0-9A-Za-z_]+)", RegexOption.IGNORE_CASE)
+                            .find(file.name)?.value?.uppercase() ?: "GGUF"
+                        dao.insertModel(
+                            ModelConfigEntity(
+                                id = file.name,
+                                name = file.name.removeSuffix(".gguf"),
+                                provider = "GGUF Offline",
+                                parameterSize = when {
+                                    isSd -> "SD / ImgGen"
+                                    hasMmproj -> "Vision + mmproj"
+                                    else -> "Local GGUF"
+                                },
+                                quantization = quant,
+                                isDownloaded = true,
+                                isSelected = false,
+                                vramEstimateMb = sizeMb
+                            )
+                        )
+                        addedCount++
+                    }
+                }
+                Triple(primaryFiles.size, addedCount, hasMmproj)
+            }
+            val (totalFound, addedCount, hasMmproj) = discovered
+            _statusBanner.value = if (totalFound == 0) {
+                "No .gguf files found in Download/Ai offline models (check All Files Access)."
+            } else {
+                "Scanned $totalFound GGUF files ($addedCount added${if (hasMmproj) ", mmproj paired" else ""})."
+            }
+        }
     }
 
     // --- Gotcha List ---
@@ -1278,6 +1482,45 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             _statusBanner.value = "Brain UDS endpoint updated: @$socketName"
         }
     }
+
+    fun setAllowDeviceActions(enabled: Boolean) {
+        haptic()
+        viewModelScope.launch {
+            prefs.setAllowDeviceActions(enabled)
+            _statusBanner.value = if (enabled) {
+                "Device Actions enabled (all screen/web actions still require approval)."
+            } else {
+                "Device Actions disabled in INFER_REQUEST."
+            }
+        }
+    }
+
+    fun resolvePendingDeviceAction(approved: Boolean) {
+        haptic(heavy = true)
+        val deferred = pendingActionDeferred
+        pendingActionDeferred = null
+        _pendingActionRequest.value = null
+        deferred?.complete(approved)
+    }
+
+    fun hasAllFilesAccess(): Boolean {
+        return runCatching {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+        }.getOrDefault(false)
+    }
+
+    private fun emitHarnessActivity(building: Boolean) {
+        val currentSettings = settings.value
+        if (!currentSettings.udsBridgeEnabled) return
+        viewModelScope.launch(Dispatchers.IO) {
+            udsBrainClient.sendHarnessActivity(
+                socketName = currentSettings.udsSocketName,
+                building = building,
+                charging = _telemetry.value.isCharging
+            )
+        }
+    }
+
     fun pingBrainUds() {
         haptic()
         viewModelScope.launch {
@@ -1288,6 +1531,100 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                 "No C++ Brain listening on @${settings.value.udsSocketName} (standby mode)"
             }
         }
+    }
+
+    private suspend fun handleBrainActionRequest(request: BrainActionRequest): BrainActionResponseOutbound {
+        val deferred = CompletableDeferred<Boolean>()
+        pendingActionDeferred?.complete(false)
+        pendingActionDeferred = deferred
+        _pendingActionRequest.value = request
+
+        val approved = withTimeoutOrNull(42_000L) {
+            deferred.await()
+        } ?: false
+
+        if (pendingActionDeferred === deferred) {
+            pendingActionDeferred = null
+            _pendingActionRequest.value = null
+        }
+
+        if (!approved) {
+            return BrainActionResponseOutbound(
+                requestId = request.requestId,
+                actionId = request.actionId,
+                actionType = request.actionType,
+                approved = false,
+                ok = false,
+                observation = "Operator denied or timed out device action confirmation."
+            )
+        }
+
+        val service = LilithAccessibilityService.current()
+        var ok = false
+        var observation = ""
+        var screenshotPath = ""
+
+        when (request.actionType) {
+            "screen_dump" -> {
+                if (service == null) {
+                    observation = "AccessibilityService is not enabled. Enable Lilith-OS Accessibility Service in Settings."
+                } else {
+                    observation = withContext(Dispatchers.Main) { service.dumpActiveWindowTree() }
+                    val shotFile = LilithAccessibilityService.resolveScreenshotTarget(appContext)
+                    val captured = service.captureScreenshotPng(shotFile)
+                    if (captured) {
+                        screenshotPath = shotFile.absolutePath
+                    }
+                    ok = true
+                }
+            }
+
+            "screen_tap" -> {
+                if (service == null) {
+                    observation = "AccessibilityService is not enabled for screen_tap."
+                } else if (request.x < 0 || request.y < 0) {
+                    observation = "Invalid tap coordinates (${request.x}, ${request.y})."
+                } else {
+                    ok = service.dispatchTap(request.x.toFloat(), request.y.toFloat())
+                    val shotFile = LilithAccessibilityService.resolveScreenshotTarget(appContext)
+                    if (service.captureScreenshotPng(shotFile)) {
+                        screenshotPath = shotFile.absolutePath
+                    }
+                    observation = if (ok) {
+                        "Dispatched tap at (${request.x}, ${request.y}) on ${request.target}"
+                    } else {
+                        "Gesture tap at (${request.x}, ${request.y}) was cancelled or failed."
+                    }
+                }
+            }
+
+            "web_fetch" -> {
+                val url = request.textOrUrl.ifBlank { request.target }
+                val res = webActionExecutor.fetchUrl(url)
+                ok = res.ok
+                observation = res.observation
+            }
+
+            "web_click" -> {
+                val res = webActionExecutor.clickInWebView(request.textOrUrl, request.target)
+                ok = res.ok
+                observation = res.observation
+            }
+
+            else -> {
+                observation = "Unsupported actionType '${request.actionType}'."
+            }
+        }
+
+        return BrainActionResponseOutbound(
+            requestId = request.requestId,
+            actionId = request.actionId,
+            actionType = request.actionType,
+            approved = true,
+            ok = ok,
+            observation = observation,
+            screenshotPath = screenshotPath
+        )
     }
 
     private fun buildBrainHooks(): BrainHarnessHooks {
@@ -1315,6 +1652,33 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             },
             onGotchaRecord = { gotcha ->
                 viewModelScope.launch { dao.insertGotcha(gotcha) }
+            },
+            onActionRequest = { req ->
+                handleBrainActionRequest(req)
+            },
+            onImageGenerated = { img ->
+                viewModelScope.launch {
+                    val activeBot = bots.value.firstOrNull { it.isActive }
+                    val caption = buildString {
+                        append("Generated ${img.width}x${img.height} image")
+                        if (img.modelPath.isNotBlank()) {
+                            append(" (${img.modelPath.substringAfterLast('/')})")
+                        }
+                        if (img.prompt.isNotBlank()) {
+                            append(": ${img.prompt}")
+                        }
+                    }
+                    dao.insertChatMessage(
+                        ChatMessageEntity(
+                            role = "assistant",
+                            content = caption,
+                            mode = _agentMode.value,
+                            botName = activeBot?.name ?: "Lilith ImgGen",
+                            imagePath = img.imagePath
+                        )
+                    )
+                    _statusBanner.value = "Offline image ready: ${img.imagePath.substringAfterLast('/')}"
+                }
             }
         )
     }

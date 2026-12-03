@@ -96,6 +96,13 @@ import com.example.ui.theme.CyberWarning
 import com.example.ui.theme.OledBlack
 import java.util.Locale
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import java.io.File
+
 @Composable
 fun AiChatScreen(
     messages: List<ChatMessageEntity>,
@@ -104,6 +111,7 @@ fun AiChatScreen(
     pendingAttachments: List<ChatAttachment>,
     reasoningMode: String,
     includeRag: Boolean,
+    allowDeviceActions: Boolean,
     telemetry: DeviceTelemetry,
     isBrainBusy: Boolean,
     onHomeClick: () -> Unit,
@@ -111,6 +119,7 @@ fun AiChatScreen(
     onSwitchOfflineOnline: (Boolean) -> Unit,
     onCycleReasoningMode: (String) -> Unit,
     onToggleRag: () -> Unit,
+    onToggleAllowDeviceActions: (Boolean) -> Unit,
     onAttachPhoto: (android.net.Uri?) -> Unit,
     onAttachFile: (android.net.Uri?) -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -129,6 +138,7 @@ fun AiChatScreen(
     var attachMenuExpanded by remember { mutableStateOf(false) }
     var localNotice by remember { mutableStateOf<String?>(null) }
     var speakingMessageId by remember { mutableStateOf<Long?>(null) }
+    var fullscreenImagePath by remember { mutableStateOf<String?>(null) }
 
     // Android TextToSpeech for reading AI responses aloud
     val tts = remember {
@@ -353,6 +363,13 @@ fun AiChatScreen(
                 onClick = onToggleRag
             )
             ChatFeatureChip(
+                icon = Icons.Rounded.TouchApp,
+                label = if (allowDeviceActions) "Actions: ON" else "Actions: OFF",
+                active = allowDeviceActions,
+                accent = if (allowDeviceActions) CyberWarning else accent,
+                onClick = { onToggleAllowDeviceActions(!allowDeviceActions) }
+            )
+            ChatFeatureChip(
                 icon = Icons.Rounded.Terminal,
                 label = "Audit Workspace",
                 active = false,
@@ -498,6 +515,36 @@ fun AiChatScreen(
                                     color = accent,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
+                            }
+                        }
+
+                        if (msg.imagePath.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                color = OledBlack,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { fullscreenImagePath = msg.imagePath }
+                                    .testTag("generated_image_card_${msg.id}")
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "GENERATED IMAGE • ${msg.imagePath.substringAfterLast('/')}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent
+                                    )
+                                    AsyncImage(
+                                        model = File(msg.imagePath),
+                                        contentDescription = "Generated image: ${msg.content}",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 160.dp, max = 280.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                }
                             }
                         }
 
@@ -780,6 +827,30 @@ fun AiChatScreen(
                 }
             }
         }
+    }
+
+    fullscreenImagePath?.let { path ->
+        AlertDialog(
+            onDismissRequest = { fullscreenImagePath = null },
+            containerColor = CyberSurfaceCard,
+            title = { Text(path.substringAfterLast('/'), style = MaterialTheme.typography.titleSmall, color = accent) },
+            text = {
+                AsyncImage(
+                    model = File(path),
+                    contentDescription = "Generated image preview",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 240.dp, max = 440.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { fullscreenImagePath = null }) {
+                    Text("Close", color = accent)
+                }
+            }
+        )
     }
 }
 

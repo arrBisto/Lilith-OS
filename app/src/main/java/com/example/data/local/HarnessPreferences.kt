@@ -17,8 +17,8 @@ private val Context.lilithDataStore: DataStore<Preferences> by preferencesDataSt
 data class HarnessSettingsState(
     val setupCompleted: Boolean = false,
     val prootDistro: String = "Kali Linux (aarch64)",
-    val modelsDirUri: String = "Internal/LilithOS/models",
-    val avatarsDirUri: String = "Internal/LilithOS/avatars",
+    val modelsDirUri: String = "/storage/emulated/0/Download/Ai offline models",
+    val avatarsDirUri: String = "/storage/emulated/0/Download/vrm models",
     val extensionsDirUri: String = "Internal/LilithOS/extensions",
     val accentHue: Float = 110f,
     val accentSaturation: Float = 0.92f,
@@ -44,7 +44,8 @@ data class HarnessSettingsState(
     val udsBridgeEnabled: Boolean = true,
     val udsSocketName: String = "lilith_brain_uds",
     val swarmMode: String = "Hybrid",
-    val soulBanterEnabled: Boolean = false
+    val soulBanterEnabled: Boolean = false,
+    val allowDeviceActions: Boolean = false
 )
 
 class HarnessPreferences(private val context: Context) {
@@ -79,14 +80,15 @@ class HarnessPreferences(private val context: Context) {
         val UDS_SOCKET_NAME = stringPreferencesKey("uds_socket_name")
         val SWARM_MODE = stringPreferencesKey("swarm_mode")
         val SOUL_BANTER = booleanPreferencesKey("soul_banter")
+        val ALLOW_DEVICE_ACTIONS = booleanPreferencesKey("allow_device_actions")
     }
 
     val settingsFlow: Flow<HarnessSettingsState> = context.lilithDataStore.data.map { prefs ->
         HarnessSettingsState(
             setupCompleted = prefs[Keys.SETUP_COMPLETED] ?: false,
             prootDistro = prefs[Keys.PROOT_DISTRO] ?: "Kali Linux (aarch64)",
-            modelsDirUri = prefs[Keys.MODELS_DIR] ?: "Internal/LilithOS/models",
-            avatarsDirUri = prefs[Keys.AVATARS_DIR] ?: "Internal/LilithOS/avatars",
+            modelsDirUri = prefs[Keys.MODELS_DIR] ?: "/storage/emulated/0/Download/Ai offline models",
+            avatarsDirUri = prefs[Keys.AVATARS_DIR] ?: "/storage/emulated/0/Download/vrm models",
             extensionsDirUri = prefs[Keys.EXTENSIONS_DIR] ?: "Internal/LilithOS/extensions",
             accentHue = prefs[Keys.ACCENT_HUE] ?: 110f,
             accentSaturation = prefs[Keys.ACCENT_SAT] ?: 0.92f,
@@ -113,7 +115,8 @@ class HarnessPreferences(private val context: Context) {
             udsBridgeEnabled = prefs[Keys.UDS_BRIDGE_ENABLED] ?: true,
             udsSocketName = prefs[Keys.UDS_SOCKET_NAME] ?: "lilith_brain_uds",
             swarmMode = prefs[Keys.SWARM_MODE] ?: "Hybrid",
-            soulBanterEnabled = prefs[Keys.SOUL_BANTER] ?: false
+            soulBanterEnabled = prefs[Keys.SOUL_BANTER] ?: false,
+            allowDeviceActions = prefs[Keys.ALLOW_DEVICE_ACTIONS] ?: false
         )
     }
 
@@ -161,4 +164,5 @@ class HarnessPreferences(private val context: Context) {
     }
     suspend fun setSwarmMode(mode: String) = update { it[Keys.SWARM_MODE] = mode }
     suspend fun setSoulBanter(enabled: Boolean) = update { it[Keys.SOUL_BANTER] = enabled }
+    suspend fun setAllowDeviceActions(enabled: Boolean) = update { it[Keys.ALLOW_DEVICE_ACTIONS] = enabled }
 }
