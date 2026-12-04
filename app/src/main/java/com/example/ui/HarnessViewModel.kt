@@ -19,6 +19,7 @@ import com.example.data.ai.BrainGeneratedImageEvent
 import com.example.data.ai.BrainHarnessHooks
 import com.example.data.ai.ChatAttachment
 import com.example.data.ai.HybridBrainAiRepository
+import com.example.data.ai.TtsClauseEvent
 import com.example.data.ai.UnixDomainBrainClient
 import com.example.data.github.GitHubCommitWrapper
 import com.example.data.github.GitHubRepoResponse
@@ -244,6 +245,12 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingActionRequest = MutableStateFlow<BrainActionRequest?>(null)
     val pendingActionRequest: StateFlow<BrainActionRequest?> = _pendingActionRequest.asStateFlow()
 
+    private val _ttsClauseQueue = MutableStateFlow<List<TtsClauseEvent>>(emptyList())
+    val ttsClauseQueue: StateFlow<List<TtsClauseEvent>> = _ttsClauseQueue.asStateFlow()
+
+    @Volatile
+    private var currentTurnUsedClauseSync: Boolean = false
+
     private var pendingActionDeferred: CompletableDeferred<Boolean>? = null
     private var lastReportedCharging: Boolean? = null
 
@@ -372,6 +379,106 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             val existingIds = dao.getAllModelIds().toSet()
             val extras = listOf(
+                ModelConfigEntity(
+                    id = "gemini-2.5-flash",
+                    name = "Gemini 2.5 Flash",
+                    provider = "Online API",
+                    parameterSize = "Fast Cloud",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "gemini-2.5-pro",
+                    name = "Gemini 2.5 Pro",
+                    provider = "Online API",
+                    parameterSize = "Reasoning Cloud",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "gpt-4o",
+                    name = "OpenAI GPT-4o",
+                    provider = "Online API",
+                    parameterSize = "Cloud Flagship",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "claude-sonnet-4-5",
+                    name = "Claude Sonnet 4.5",
+                    provider = "Online API",
+                    parameterSize = "Cloud Coding",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "groq:llama-3.3-70b-versatile",
+                    name = "Groq Llama 3.3 70B",
+                    provider = "Online API",
+                    parameterSize = "Ultra-Fast Cloud",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "openrouter:auto",
+                    name = "OpenRouter Auto",
+                    provider = "Online API",
+                    parameterSize = "Multi-Provider",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "deepseek-chat",
+                    name = "DeepSeek Chat",
+                    provider = "Online API",
+                    parameterSize = "Cloud V3",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "deepseek-r1",
+                    name = "DeepSeek R1",
+                    provider = "Online API",
+                    parameterSize = "Cloud Reasoning",
+                    quantization = "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 0
+                ),
+                ModelConfigEntity(
+                    id = "Dolphin3.0-Qwen2.5-3b-Q4_K_M.gguf",
+                    name = "Dolphin 3.0 Qwen2.5 3B (Failover)",
+                    provider = "GGUF Offline",
+                    parameterSize = "3B Failover Base",
+                    quantization = "Q4_K_M",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 2200
+                ),
+                ModelConfigEntity(
+                    id = "qwen2.5-0.5b-Q8_0.gguf",
+                    name = "Qwen 2.5 0.5B (Speculative Draft)",
+                    provider = "GGUF Offline",
+                    parameterSize = "0.5B Draft",
+                    quantization = "Q8_0",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = 650
+                ),
                 ModelConfigEntity(
                     id = "gemini-3.5-flash-lite",
                     name = "Gemini 3.5 Flash-Lite",
@@ -536,6 +643,8 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                     "[INIT] Checking hardware capabilities (aarch64 / NEON)...",
                     "[VAULT] Initializing AndroidKeyStore AES-256-GCM master key...",
                     "[PROOT] Mounting ${settings.value.prootDistro} sandbox rootfs...",
+                    "[ASSETS] Verify setup_wizard_proot.sh targets: cacert.pem, whisper.cpp, sherpa-onnx (kokoro-en-v0_19 + silero_vad.onnx), sqlite-vec, tree-sitter",
+                    "[MODELS] Recommended local models in Download: qwen2.5-0.5b-Q8_0.gguf (draft), Dolphin3.0-Qwen2.5-3b-Q4_K_M.gguf (failover), mmproj-*.gguf",
                     "[REA] Staging github.com/morluto/rea CLI bridge -> /opt/rea",
                     "[CRAFT] Registering storytold/craft-anything aarch64 wrapper...",
                     "[SECCOMP] Applying libseccomp syscall filter (ephemeral no-net)...",
@@ -588,15 +697,30 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         if (uri == null) return
         haptic()
         viewModelScope.launch {
-            val (name, size) = withContext(Dispatchers.IO) {
-                getFileNameFromUri(uri) to getFileSizeFromUri(uri)
+            val (name, size, cachedPath) = withContext(Dispatchers.IO) {
+                val rawName = getFileNameFromUri(uri)
+                val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val dir = File(appContext.filesDir, "lilith_attachments").apply { mkdirs() }
+                val outFile = File(dir, "img_${System.currentTimeMillis()}_$safeName")
+                var bytesWritten = getFileSizeFromUri(uri)
+                val copied = runCatching {
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        outFile.outputStream().use { output ->
+                            bytesWritten = input.copyTo(output)
+                        }
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+                val resolvedPath = if (copied && outFile.exists() && outFile.canRead()) outFile.absolutePath else ""
+                Triple(rawName, bytesWritten, resolvedPath)
             }
             val att = ChatAttachment(
                 id = "${System.nanoTime()}",
                 displayName = name,
                 isImage = true,
                 uriString = uri.toString(),
-                sizeBytes = size
+                sizeBytes = size,
+                localPath = cachedPath
             )
             _pendingAttachments.value = _pendingAttachments.value + att
             _statusBanner.value = "Attached photo: $name"
@@ -640,10 +764,28 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         udsBrainClient.cancelActiveTask(settings.value.udsSocketName)
         activeInferenceJob?.cancel()
         activeInferenceJob = null
+        _ttsClauseQueue.value = emptyList()
+        _avatarSpeechTurn.value = null
         _streamingReply.value = ""
         _isBrainBusy.value = false
         _brainStatusLabel.value = "INTERRUPTED // IDLE"
         stopWakeServiceIfIdle()
+    }
+
+    fun bargeInCancelAvatar() {
+        _ttsClauseQueue.value = emptyList()
+        _avatarSpeechTurn.value = null
+        _isAvatarTtsSpeaking.value = false
+        _isAvatarLipSyncing.value = false
+        if (_isBrainBusy.value) {
+            stopGeneration()
+        } else {
+            udsBrainClient.cancelActiveTask(settings.value.udsSocketName)
+        }
+    }
+
+    fun consumeTtsClause(clauseId: Long) {
+        _ttsClauseQueue.value = _ttsClauseQueue.value.filterNot { it.id == clauseId }
     }
 
     fun regenerateLastResponse() {
@@ -711,13 +853,26 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         emitAvatarSpeechTurn: Boolean = false
     ) {
         _isBrainBusy.value = true
+        currentTurnUsedClauseSync = false
+        _ttsClauseQueue.value = emptyList()
         _brainStatusLabel.value = if (mode == "REA") "REA SANDBOX // INSPECTING" else if (mode == "Craft") "CRAFT ANYTHING // SYNTHESIZING" else "BRAIN THINKING // STREAMING"
         maybeStartWakeService("Lilith-OS Brain", _brainStatusLabel.value)
 
         val activeBot = bots.value.firstOrNull { it.isActive }
-        val activeModel = models.value.firstOrNull { it.isSelected }?.id ?: "gemini-3.8-flash"
+        val activeModel = models.value.firstOrNull { it.isSelected }?.id ?: "gemini-2.5-flash"
         val currentSettings = settings.value
         val currentProject = workspace.activeProject.value
+        val currentTab = (_currentScreen.value as? AppScreen.TabScreen)?.tab
+        val resolvedHarnessTab = when {
+            emitAvatarSpeechTurn || currentTab == HarnessTab.AVATAR -> "avatar_chat"
+            currentTab == HarnessTab.PROJECTS -> "projects"
+            mode == "REA" || mode == "Craft" || currentTab in setOf(
+                HarnessTab.TERMINAL,
+                HarnessTab.PLUGINS,
+                HarnessTab.SKILLS
+            ) -> "coding"
+            else -> "agent_chat"
+        }
         val reqContext = AiRequestContext(
             prompt = prompt,
             mode = mode,
@@ -732,10 +887,14 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             modelId = activeModel,
             thermalThrottled = _telemetry.value.isThermalThrottled,
             allowDeviceActions = currentSettings.allowDeviceActions,
+            harnessTab = resolvedHarnessTab,
+            soulPreset = currentSettings.soulPreset,
+            witMode = currentSettings.witMode,
             activeProjectName = currentProject.name,
             workspaceRoot = currentProject.rootPath,
             scratchpad = currentSettings.activeScratchpad,
             swarmMode = currentSettings.swarmMode,
+            aiFailoverEnabled = currentSettings.aiFailoverEnabled,
             soulBanterEnabled = currentSettings.soulBanterEnabled,
             udsBridgeEnabled = currentSettings.udsBridgeEnabled,
             udsSocketName = currentSettings.udsSocketName
@@ -756,7 +915,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                         botName = activeBot?.name ?: "Lilith Core"
                     )
                 )
-                if (emitAvatarSpeechTurn) {
+                if (emitAvatarSpeechTurn && !currentTurnUsedClauseSync) {
                     _avatarSpeechTurn.value = AvatarSpeechTurn(
                         id = System.nanoTime(),
                         text = latestText
@@ -1560,6 +1719,29 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { dao.setModelDownloaded(model.id, !model.isDownloaded) }
     }
 
+    fun addCustomModelId(rawModelId: String, provider: String) {
+        val cleanId = rawModelId.trim()
+        if (cleanId.isBlank()) return
+        haptic()
+        viewModelScope.launch {
+            val isOffline = provider == "GGUF Offline" || cleanId.endsWith(".gguf", ignoreCase = true)
+            dao.insertModel(
+                ModelConfigEntity(
+                    id = cleanId,
+                    name = cleanId.substringAfter(':').removeSuffix(".gguf"),
+                    provider = if (isOffline) "GGUF Offline" else "Online API",
+                    parameterSize = if (isOffline) "Custom GGUF" else "Custom Cloud",
+                    quantization = if (isOffline) "GGUF" else "Cloud API",
+                    isDownloaded = true,
+                    isSelected = false,
+                    vramEstimateMb = if (isOffline) 2400 else 0
+                )
+            )
+            dao.selectModel(cleanId)
+            _statusBanner.value = "Added & selected model '$cleanId'"
+        }
+    }
+
     fun scanLocalModelsDirectory() {
         haptic()
         viewModelScope.launch {
@@ -1810,6 +1992,20 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         haptic()
         viewModelScope.launch { prefs.setSoulBanter(enabled) }
     }
+    fun setSoulPreset(preset: String) {
+        haptic()
+        viewModelScope.launch {
+            prefs.setSoulPreset(preset)
+            _statusBanner.value = "Avatar Soul Preset: $preset"
+        }
+    }
+    fun setWitMode(witMode: String) {
+        haptic()
+        viewModelScope.launch {
+            prefs.setWitMode(witMode)
+            _statusBanner.value = "Avatar Wit Mode: $witMode"
+        }
+    }
     fun setBrainBridgeConfig(enabled: Boolean, socketName: String) {
         haptic()
         viewModelScope.launch {
@@ -2027,6 +2223,10 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                         loadProjectFile(workspace.pickDefaultEntryFile())
                     }
                 }
+            },
+            onTtsClauseReady = { clause ->
+                currentTurnUsedClauseSync = true
+                _ttsClauseQueue.value = _ttsClauseQueue.value + clause
             }
         )
     }

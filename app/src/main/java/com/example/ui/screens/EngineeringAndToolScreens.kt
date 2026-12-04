@@ -990,9 +990,14 @@ fun ModelsScreen(
     onHomeClick: () -> Unit,
     onSelectModel: (String) -> Unit,
     onToggleDownload: (ModelConfigEntity) -> Unit,
-    onScanLocalModels: () -> Unit
+    onScanLocalModels: () -> Unit,
+    onAddCustomModel: (String, String) -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    var showAddModelDialog by remember { mutableStateOf(false) }
+    var customModelId by remember { mutableStateOf("") }
+    var customProvider by remember { mutableStateOf("Online API") }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1006,6 +1011,16 @@ fun ModelsScreen(
             isThermalThrottled = telemetry.isThermalThrottled,
             onHomeClick = onHomeClick,
             trailingContent = {
+                IconButton(
+                    onClick = { showAddModelDialog = true },
+                    modifier = Modifier.testTag("add_custom_model_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add Custom Cloud or GGUF Model ID",
+                        tint = accent
+                    )
+                }
                 IconButton(
                     onClick = onScanLocalModels,
                     modifier = Modifier.testTag("scan_local_models_button")
@@ -1063,9 +1078,14 @@ fun ModelsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(model.name, style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "${model.provider} • ${model.parameterSize} • ${model.quantization}",
+                                "${model.provider} • ${model.id}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = accent
+                            )
+                            Text(
+                                "${model.parameterSize} • ${model.quantization}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (model.vramEstimateMb > 0) {
                                 Text("Est. RAM: ${model.vramEstimateMb} MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1085,5 +1105,65 @@ fun ModelsScreen(
             }
             item { Spacer(modifier = Modifier.height(16.dp)) }
         }
+    }
+
+    if (showAddModelDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddModelDialog = false },
+            containerColor = CyberSurfaceCard,
+            title = { Text("Add Cloud / GGUF Model ID", color = accent) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Online API", "GGUF Offline").forEach { prov ->
+                            FilterChip(
+                                selected = customProvider == prov,
+                                onClick = { customProvider = prov },
+                                label = { Text(prov, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("openai:", "anthropic:", "groq:", "openrouter:").forEach { prefix ->
+                            FilterChip(
+                                selected = customModelId.startsWith(prefix),
+                                onClick = {
+                                    customProvider = "Online API"
+                                    if (!customModelId.startsWith(prefix)) customModelId = prefix
+                                },
+                                label = { Text(prefix, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customModelId,
+                        onValueChange = { customModelId = it },
+                        label = { Text("Model ID (e.g. groq:mixtral-8x7b-32768)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("custom_model_id_input"),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onAddCustomModel(customModelId, customProvider)
+                        customModelId = ""
+                        showAddModelDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
+                    modifier = Modifier.testTag("confirm_add_model_button")
+                ) {
+                    Text("Add Model")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddModelDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }

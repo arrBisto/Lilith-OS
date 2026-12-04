@@ -73,13 +73,17 @@ class ExampleRobolectricTest {
     // Dashboard centerpiece is live and responsive
     composeRule.onNodeWithTag("dashboard_center_hub").assertIsDisplayed()
 
-    // Verify skills didn't duplicate on startup & new SD/Vision models are seeded
-    val (skillCount, hasAnythingV5) = runBlocking {
+    // Verify skills didn't duplicate on startup & new Cloud + SD/Draft/Failover GGUF models are seeded
+    val (skillCount, seededModels) = runBlocking {
       val dao = LilithDatabase.getInstance(context).harnessDao()
-      dao.countSkills() to dao.getAllModelIds().contains("anything-v5.q4_1.gguf")
+      dao.countSkills() to dao.getAllModelIds().toSet()
     }
     assertEquals(13, skillCount)
-    assertEquals(true, hasAnythingV5)
+    assertEquals(true, seededModels.contains("anything-v5.q4_1.gguf"))
+    assertEquals(true, seededModels.contains("gemini-2.5-flash"))
+    assertEquals(true, seededModels.contains("claude-sonnet-4-5"))
+    assertEquals(true, seededModels.contains("Dolphin3.0-Qwen2.5-3b-Q4_K_M.gguf"))
+    assertEquals(true, seededModels.contains("qwen2.5-0.5b-Q8_0.gguf"))
 
     // Skills tab
     composeRule.onNodeWithTag("orbital_node_skills").performClick()
@@ -95,13 +99,16 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("chatbox_send_button").assertIsDisplayed()
     composeRule.onNodeWithText("Actions: OFF").assertIsDisplayed()
 
-    // Back to Dashboard -> Avatar tab (verifies safe Hologram Fallback in JVM/Robolectric)
+    // Back to Dashboard -> Avatar tab (verifies 3D Model + AI Model dropdowns + Hologram Fallback)
     composeRule.onNodeWithTag("home_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("orbital_node_avatar").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("avatar_open_voice_chat_button").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_renderer_badge").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_soul_preset_strip").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_3d_model_dropdown").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_ai_model_dropdown").assertIsDisplayed()
 
     // Back to Dashboard -> Models tab
     composeRule.onNodeWithTag("home_button").performClick()
@@ -109,6 +116,7 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("orbital_node_models").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("scan_local_models_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("add_custom_model_button").assertIsDisplayed()
 
     // Back to Dashboard -> Projects tab (Multi-project & GitHub Sync)
     composeRule.onNodeWithTag("home_button").performClick()
@@ -124,11 +132,13 @@ class ExampleRobolectricTest {
     advanceTimeAndWait(250L)
     composeRule.onNodeWithText("BrainTestRepo").assertIsDisplayed()
 
-    // Back to Dashboard -> Settings tab
+    // Back to Dashboard -> Settings tab -> expand Vault & Security via search
     composeRule.onNodeWithTag("home_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("orbital_node_settings").performClick()
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("settings_search_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("settings_search_input").assertIsDisplayed().performTextInput("Vault")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("vault_provider_aliases_row").assertIsDisplayed()
   }
 }

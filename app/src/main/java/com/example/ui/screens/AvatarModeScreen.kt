@@ -93,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.ai.TtsClauseEvent
 import com.example.ui.AvatarSpeechTurn
 import com.example.ui.components.FirebaseOfflineNoticeBanner
 import com.example.ui.components.LilithTopBar
@@ -106,16 +107,24 @@ import kotlin.math.sin
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import com.example.data.local.ModelConfigEntity
 import com.example.ui.components.FilamentAvatarStage
 
 @Composable
 fun AvatarModeScreen(
     avatarFileName: String?,
     availableAvatarPaths: List<String>,
+    models: List<ModelConfigEntity>,
     isLipSyncing: Boolean,
     isOpenVoiceChat: Boolean,
     isTtsSpeaking: Boolean,
@@ -123,18 +132,26 @@ fun AvatarModeScreen(
     streamingReply: String,
     latestReply: String?,
     latestSpeechTurn: AvatarSpeechTurn?,
+    ttsClauses: List<TtsClauseEvent>,
+    soulPreset: String,
+    witMode: String,
     screenOnEnabled: Boolean,
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
     onHomeClick: () -> Unit,
     onPickAvatarUri: (Uri?) -> Unit,
     onSelectAvatarPath: (String?) -> Unit,
+    onSelectAiModel: (ModelConfigEntity) -> Unit,
     onRefreshAvatars: () -> Unit,
     onPrewarmVoice: () -> Unit,
+    onSelectSoulPreset: (String) -> Unit,
+    onSelectWitMode: (String) -> Unit,
     onToggleOpenVoiceChat: (Boolean) -> Unit,
     onSetTtsSpeaking: (Boolean) -> Unit,
     onSubmitVoiceUtterance: (String) -> Unit,
     onConsumeSpeechTurn: () -> Unit,
+    onConsumeTtsClause: (Long) -> Unit,
+    onBargeInCancel: () -> Unit,
     onTriggerLipSyncTest: () -> Unit
 ) {
     val context = LocalContext.current
@@ -171,6 +188,11 @@ fun AvatarModeScreen(
     val latestOnSubmit by rememberUpdatedState(onSubmitVoiceUtterance)
     val latestOnToggleOpen by rememberUpdatedState(onToggleOpenVoiceChat)
     val latestOnSetTtsSpeaking by rememberUpdatedState(onSetTtsSpeaking)
+    val latestOnBargeInCancel by rememberUpdatedState(onBargeInCancel)
+    var avatarModelMenuExpanded by remember { mutableStateOf(false) }
+    var aiModelMenuExpanded by remember { mutableStateOf(false) }
+    var soulMenuExpanded by remember { mutableStateOf(false) }
+    var witMenuExpanded by remember { mutableStateOf(false) }
 
     val recognitionAvailable = remember {
         SpeechRecognizer.isRecognitionAvailable(context)
@@ -280,6 +302,11 @@ fun AvatarModeScreen(
 
                 override fun onBeginningOfSpeech() {
                     isMicListening = true
+                    if (latestTtsSpeaking || latestBrainBusy) {
+                        runCatching { tts.stop() }
+                        latestOnSetTtsSpeaking(false)
+                        latestOnBargeInCancel()
+                    }
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
@@ -412,7 +439,34 @@ fun AvatarModeScreen(
         }
     }
 
-    // Trigger TTS + Lip-Sync whenever a new AI reply arrives for the Avatar Voice Chat
+    // Trigger clause-by-clause TTS prosody playback from TTS_CLAUSE_READY heartbeats
+    LaunchedEffect(ttsClauses, isTtsReady, ttsEnabled) {
+        if (ttsClauses.isEmpty()) return@LaunchedEffect
+        ttsClauses.forEach { clause ->
+            if (ttsEnabled && isTtsReady) {
+                val cleanClause = cleanTextForTts(clause.text)
+                if (cleanClause.isNotBlank()) {
+                    runCatching { speechRecognizer?.cancel() }
+                    isMicListening = false
+                    runCatching {
+                        tts.setPitch(clause.pitch.coerceIn(0.5f, 2.0f))
+                        tts.setSpeechRate(clause.tempo.coerceIn(0.5f, 2.0f))
+                        tts.speak(cleanClause, TextToSpeech.QUEUE_ADD, null, "avatar_clause_${clause.id}")
+                        if (clause.pauseMs > 0L) {
+                            tts.playSilentUtterance(
+                                clause.pauseMs.coerceIn(20L, 4000L),
+                                TextToSpeech.QUEUE_ADD,
+                                "avatar_pause_${clause.id}"
+                            )
+                        }
+                    }
+                }
+            }
+            onConsumeTtsClause(clause.id)
+        }
+    }
+
+    // Trigger TTS + Lip-Sync whenever a whole-turn AI reply arrives (fallback if no clause heartbeats emitted)
     LaunchedEffect(latestSpeechTurn?.id, isTtsReady) {
         val turn = latestSpeechTurn ?: return@LaunchedEffect
         val cleanSpeech = cleanTextForTts(turn.text)
@@ -420,6 +474,8 @@ fun AvatarModeScreen(
             // Ensure mic is off before Lilith speaks so she doesn't hear herself
             runCatching { speechRecognizer?.cancel() }
             isMicListening = false
+            tts.setPitch(1.0f)
+            tts.setSpeechRate(1.0f)
             tts.speak(cleanSpeech, TextToSpeech.QUEUE_FLUSH, null, "avatar_turn_${turn.id}")
             onConsumeSpeechTurn()
         } else if (!latestTtsEnabled) {
@@ -495,43 +551,241 @@ fun AvatarModeScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
         )
 
-        // Avatar Rig Selector Strip (Blender rigged_avatar.glb + Downloads VRM/GLB + Hologram Fallback)
+        // Unified 3D Model + AI Model + Soul Preset + Wit Mode Control Strip
+        val active3dLabel = avatarFileName?.substringAfterLast('/')?.ifBlank { null } ?: "Hologram Rig"
+        val activeAiModel = models.firstOrNull { it.isSelected } ?: models.firstOrNull()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 2.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp)
+                .testTag("avatar_soul_preset_strip"),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(
-                selected = avatarFileName == null,
-                onClick = { onSelectAvatarPath(null) },
-                leadingIcon = {
-                    Icon(Icons.Rounded.ViewInAr, contentDescription = null, modifier = Modifier.size(15.dp))
-                },
-                label = { Text("Hologram Rig", style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = accent.copy(alpha = 0.2f),
-                    selectedLabelColor = accent
-                )
-            )
-            availableAvatarPaths.forEach { path ->
-                val shortName = path.substringAfterLast('/')
-                val isAutoRig = path.contains("rigged_avatar.glb")
+            // Dedicated 3D Avatar Model Dropdown Menu
+            Box {
                 FilterChip(
-                    selected = avatarFileName == path,
-                    onClick = { onSelectAvatarPath(path) },
+                    selected = true,
+                    onClick = { avatarModelMenuExpanded = true },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.ViewInAr, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
                     label = {
                         Text(
-                            text = if (isAutoRig) "Auto-Rig: $shortName" else shortName,
-                            style = MaterialTheme.typography.labelSmall
+                            text = "3D: ${active3dLabel.take(18)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
                         )
+                    },
+                    trailingIcon = {
+                        Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select 3D Avatar Model", modifier = Modifier.size(16.dp))
                     },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = CyberCyan.copy(alpha = 0.2f),
                         selectedLabelColor = CyberCyan
+                    ),
+                    modifier = Modifier.testTag("avatar_3d_model_dropdown")
+                )
+                DropdownMenu(
+                    expanded = avatarModelMenuExpanded,
+                    onDismissRequest = { avatarModelMenuExpanded = false },
+                    modifier = Modifier.background(CyberSurfaceCard)
+                ) {
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            if (avatarFileName == null) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                            } else {
+                                Icon(Icons.Rounded.ViewInAr, contentDescription = null, tint = CyberCyan, modifier = Modifier.size(16.dp))
+                            }
+                        },
+                        text = { Text("Hologram Cyber Rig (Fallback)", fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            avatarModelMenuExpanded = false
+                            onSelectAvatarPath(null)
+                        }
                     )
+                    if (availableAvatarPaths.isEmpty()) {
+                        DropdownMenuItem(
+                            enabled = false,
+                            text = {
+                                Text(
+                                    text = "No .glb/.vrm found in Download/vrm models",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = {}
+                        )
+                    } else {
+                        HorizontalDivider(color = accent.copy(alpha = 0.25f))
+                        availableAvatarPaths.forEach { path ->
+                            val shortName = path.substringAfterLast('/')
+                            val isAutoRig = path.contains("rigged_avatar.glb")
+                            DropdownMenuItem(
+                                leadingIcon = {
+                                    if (avatarFileName == path) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = CyberCyan, modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = if (isAutoRig) "Auto-Rigged: $shortName" else shortName,
+                                            color = if (avatarFileName == path) CyberCyan else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = path,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    avatarModelMenuExpanded = false
+                                    onSelectAvatarPath(path)
+                                }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = accent.copy(alpha = 0.25f))
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp)) },
+                        text = { Text("Browse Storage (.glb / .vrm / .gltf)...", color = accent) },
+                        onClick = {
+                            avatarModelMenuExpanded = false
+                            vrmPicker.launch(arrayOf("*/*"))
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp)) },
+                        text = { Text("Rescan Avatar Folders", color = accent) },
+                        onClick = {
+                            avatarModelMenuExpanded = false
+                            onRefreshAvatars()
+                        }
+                    )
+                }
+            }
+
+            // Dedicated AI Brain Model Dropdown Menu
+            Box {
+                FilterChip(
+                    selected = true,
+                    onClick = { aiModelMenuExpanded = true },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Memory, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    label = {
+                        Text(
+                            text = "AI: ${(activeAiModel?.name ?: "Default").take(18)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    },
+                    trailingIcon = {
+                        Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select AI Model", modifier = Modifier.size(16.dp))
+                    },
+                    modifier = Modifier.testTag("avatar_ai_model_dropdown")
+                )
+                DropdownMenu(
+                    expanded = aiModelMenuExpanded,
+                    onDismissRequest = { aiModelMenuExpanded = false },
+                    modifier = Modifier.background(CyberSurfaceCard)
+                ) {
+                    models.forEach { model ->
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                if (model.isSelected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                                }
+                            },
+                            text = {
+                                Column {
+                                    Text(
+                                        text = model.name,
+                                        color = if (model.isSelected) accent else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${model.provider} • ${model.id}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            onClick = {
+                                aiModelMenuExpanded = false
+                                onSelectAiModel(model)
+                                onPrewarmVoice()
+                            }
+                        )
+                    }
+                }
+            }
+
+            Box {
+                FilterChip(
+                    selected = true,
+                    onClick = { soulMenuExpanded = true },
+                    label = { Text("Soul: $soulPreset", style = MaterialTheme.typography.labelSmall) },
+                    trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                )
+                DropdownMenu(
+                    expanded = soulMenuExpanded,
+                    onDismissRequest = { soulMenuExpanded = false },
+                    modifier = Modifier.background(CyberSurfaceCard)
+                ) {
+                    listOf("velvet-vixen", "unfiltered-bestie", "lilith-core", "tactical-coder").forEach { preset ->
+                        DropdownMenuItem(
+                            text = { Text(preset) },
+                            onClick = {
+                                soulMenuExpanded = false
+                                onSelectSoulPreset(preset)
+                            }
+                        )
+                    }
+                }
+            }
+            Box {
+                FilterChip(
+                    selected = true,
+                    onClick = { witMenuExpanded = true },
+                    label = { Text("Wit: $witMode", style = MaterialTheme.typography.labelSmall) },
+                    trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = CyberCyan.copy(alpha = 0.16f),
+                        selectedLabelColor = CyberCyan
+                    )
+                )
+                DropdownMenu(
+                    expanded = witMenuExpanded,
+                    onDismissRequest = { witMenuExpanded = false },
+                    modifier = Modifier.background(CyberSurfaceCard)
+                ) {
+                    listOf("Dark Humor", "Blunt Profanity", "Dirty Tease", "Dry Sarcasm").forEach { wit ->
+                        DropdownMenuItem(
+                            text = { Text(wit) },
+                            onClick = {
+                                witMenuExpanded = false
+                                onSelectWitMode(wit)
+                            }
+                        )
+                    }
+                }
+            }
+            Surface(
+                color = accent.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = "AVATAR UNRESTRICTED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                 )
             }
         }
@@ -731,20 +985,21 @@ fun AvatarModeScreen(
                 }
             }
 
-            // TTS Interrupt / Mute Button
+            // TTS Interrupt / Mute Button (also sends CANCEL_TASK barge-in)
             OutlinedButton(
                 onClick = {
-                    if (isTtsSpeaking) {
+                    if (isTtsSpeaking || isBrainBusy) {
                         tts.stop()
                         onSetTtsSpeaking(false)
-                        if (isOpenVoiceChat && hasMicPermission && !isBrainBusy) {
+                        onBargeInCancel()
+                        if (isOpenVoiceChat && hasMicPermission) {
                             scheduleOpenVoiceRestart(250L)
                         }
                     } else {
                         ttsEnabled = !ttsEnabled
                     }
                 },
-                border = BorderStroke(1.dp, if (isTtsSpeaking) CyberDanger else accent.copy(alpha = 0.65f)),
+                border = BorderStroke(1.dp, if (isTtsSpeaking || isBrainBusy) CyberDanger else accent.copy(alpha = 0.65f)),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(0.95f)
@@ -753,22 +1008,22 @@ fun AvatarModeScreen(
             ) {
                 Icon(
                     imageVector = when {
-                        isTtsSpeaking -> Icons.Rounded.Stop
+                        isTtsSpeaking || isBrainBusy -> Icons.Rounded.Stop
                         ttsEnabled -> Icons.AutoMirrored.Rounded.VolumeUp
                         else -> Icons.AutoMirrored.Rounded.VolumeOff
                     },
-                    contentDescription = if (isTtsSpeaking) "Stop Speaking" else "Toggle TTS Audio",
-                    tint = if (isTtsSpeaking) CyberDanger else accent,
+                    contentDescription = if (isTtsSpeaking || isBrainBusy) "Stop / Barge-In" else "Toggle TTS Audio",
+                    tint = if (isTtsSpeaking || isBrainBusy) CyberDanger else accent,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = when {
-                        isTtsSpeaking -> "Stop TTS"
+                        isTtsSpeaking || isBrainBusy -> "Barge-In Stop"
                         ttsEnabled -> "TTS On"
                         else -> "TTS Mute"
                     },
-                    color = if (isTtsSpeaking) CyberDanger else accent,
+                    color = if (isTtsSpeaking || isBrainBusy) CyberDanger else accent,
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1
                 )
@@ -804,10 +1059,11 @@ fun AvatarModeScreen(
                                     showTextFallback = true
                                     return@detectTapGestures
                                 }
-                                // Barge-in: stop Lilith TTS if currently speaking
-                                if (latestTtsSpeaking) {
+                                // Barge-in: stop Lilith TTS + send CANCEL_TASK if generating/speaking
+                                if (latestTtsSpeaking || latestBrainBusy) {
                                     tts.stop()
                                     onSetTtsSpeaking(false)
+                                    latestOnBargeInCancel()
                                 }
                                 isPttHeld = true
                                 startRecognition()

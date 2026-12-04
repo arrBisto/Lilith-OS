@@ -206,6 +206,7 @@ class MainActivity : ComponentActivity() {
                                     HarnessTab.AVATAR -> {
                                         val avatarUri by vm.avatarModelUri.collectAsStateWithLifecycle()
                                         val availableAvatars by vm.availableAvatarPaths.collectAsStateWithLifecycle()
+                                        val models by vm.models.collectAsStateWithLifecycle()
                                         val lipSync by vm.isAvatarLipSyncing.collectAsStateWithLifecycle()
                                         val isOpenVoiceChat by vm.isOpenVoiceChat.collectAsStateWithLifecycle()
                                         val isTtsSpeaking by vm.isAvatarTtsSpeaking.collectAsStateWithLifecycle()
@@ -213,9 +214,11 @@ class MainActivity : ComponentActivity() {
                                         val streamingReply by vm.streamingReply.collectAsStateWithLifecycle()
                                         val messages by vm.chatMessages.collectAsStateWithLifecycle()
                                         val latestSpeechTurn by vm.avatarSpeechTurn.collectAsStateWithLifecycle()
+                                        val ttsClauses by vm.ttsClauseQueue.collectAsStateWithLifecycle()
                                         AvatarModeScreen(
                                             avatarFileName = avatarUri,
                                             availableAvatarPaths = availableAvatars,
+                                            models = models,
                                             isLipSyncing = lipSync,
                                             isOpenVoiceChat = isOpenVoiceChat,
                                             isTtsSpeaking = isTtsSpeaking,
@@ -223,18 +226,26 @@ class MainActivity : ComponentActivity() {
                                             streamingReply = streamingReply,
                                             latestReply = messages.lastOrNull { it.role == "assistant" }?.content,
                                             latestSpeechTurn = latestSpeechTurn,
+                                            ttsClauses = ttsClauses,
+                                            soulPreset = settings.soulPreset,
+                                            witMode = settings.witMode,
                                             screenOnEnabled = settings.screenOnVoiceAvatar,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
                                             onHomeClick = vm::navigateToDashboard,
                                             onPickAvatarUri = vm::setAvatarModelUri,
                                             onSelectAvatarPath = vm::selectAvatarPath,
+                                            onSelectAiModel = vm::selectChatModel,
                                             onRefreshAvatars = vm::refreshAvailableAvatars,
                                             onPrewarmVoice = vm::prewarmVoice,
+                                            onSelectSoulPreset = vm::setSoulPreset,
+                                            onSelectWitMode = vm::setWitMode,
                                             onToggleOpenVoiceChat = vm::setOpenVoiceChat,
                                             onSetTtsSpeaking = vm::setAvatarTtsSpeaking,
                                             onSubmitVoiceUtterance = vm::submitAvatarVoiceUtterance,
                                             onConsumeSpeechTurn = vm::consumeAvatarSpeechTurn,
+                                            onConsumeTtsClause = vm::consumeTtsClause,
+                                            onBargeInCancel = vm::bargeInCancelAvatar,
                                             onTriggerLipSyncTest = vm::triggerAvatarLipSyncTest
                                         )
                                     }
@@ -330,7 +341,8 @@ class MainActivity : ComponentActivity() {
                                             onHomeClick = vm::navigateToDashboard,
                                             onSelectModel = vm::selectModel,
                                             onToggleDownload = vm::toggleModelDownload,
-                                            onScanLocalModels = vm::scanLocalModelsDirectory
+                                            onScanLocalModels = vm::scanLocalModelsDirectory,
+                                            onAddCustomModel = vm::addCustomModelId
                                         )
                                     }
 

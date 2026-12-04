@@ -15,7 +15,8 @@ data class ChatAttachment(
     val isImage: Boolean,
     val uriString: String,
     val sizeBytes: Long,
-    val textSnippet: String = ""
+    val textSnippet: String = "",
+    val localPath: String = ""
 )
 
 data class AiRequestContext(
@@ -33,8 +34,12 @@ data class AiRequestContext(
     val thermalThrottled: Boolean,
     val scratchpad: String = "",
     val swarmMode: String = "Hybrid",
+    val aiFailoverEnabled: Boolean = true,
     val soulBanterEnabled: Boolean = false,
     val allowDeviceActions: Boolean = false,
+    val harnessTab: String = "agent_chat",
+    val soulPreset: String = "velvet-vixen",
+    val witMode: String = "Dark Humor",
     val activeProjectName: String = "",
     val workspaceRoot: String = "",
     val udsBridgeEnabled: Boolean = true,
@@ -61,16 +66,25 @@ class HybridBrainAiRepository(
 
     override fun streamReply(context: AiRequestContext): Flow<String> = flow {
         if (context.udsBridgeEnabled) {
+            val isCloudModel = isCloudModelId(context.modelId)
+            val resolvedSwarmMode = when {
+                context.swarmMode == "Failover" || context.swarmMode == "Hybrid" -> context.swarmMode
+                isCloudModel && context.aiFailoverEnabled -> "Failover"
+                else -> context.swarmMode
+            }
             val requestEnvelope = BrainInferRequestEnvelope(
                 requestId = "req_${System.nanoTime()}",
                 prompt = context.prompt,
                 mode = context.mode,
                 reasoningMode = context.reasoningMode,
                 modelId = context.modelId,
-                swarmMode = context.swarmMode,
+                swarmMode = resolvedSwarmMode,
                 soulBanterEnabled = context.soulBanterEnabled,
                 thermalThrottled = context.thermalThrottled,
                 allowDeviceActions = context.allowDeviceActions,
+                harnessTab = context.harnessTab,
+                soulPreset = context.soulPreset,
+                witMode = context.witMode,
                 activeProjectName = context.activeProjectName,
                 workspaceRoot = context.workspaceRoot,
                 activeBotName = context.activeBot?.name ?: "Lilith Core",
@@ -86,7 +100,8 @@ class HybridBrainAiRepository(
                     BrainGotchaPayload(it.id, it.title, it.errorSignature, it.mitigationRule)
                 },
                 attachments = context.attachments.map {
-                    BrainAttachmentPayload(it.displayName, it.isImage, it.sizeBytes, it.textSnippet)
+                    val forwardedName = if (it.isImage && it.localPath.isNotBlank()) it.localPath else it.displayName
+                    BrainAttachmentPayload(forwardedName, it.isImage, it.sizeBytes, it.textSnippet)
                 },
                 scratchpad = context.scratchpad
             )
@@ -112,6 +127,19 @@ class HybridBrainAiRepository(
 
     override suspend fun generateDynamicTabSchema(description: String): String {
         return fallbackSampleRepo.generateDynamicTabSchema(description)
+    }
+
+    private fun isCloudModelId(modelId: String): Boolean {
+        val normalized = modelId.trim().lowercase()
+        if (normalized.endsWith(".gguf")) return false
+        return normalized.startsWith("gemini-") ||
+            normalized.startsWith("gpt-") ||
+            normalized.startsWith("claude-") ||
+            normalized.startsWith("deepseek-") ||
+            normalized.startsWith("openai:") ||
+            normalized.startsWith("anthropic:") ||
+            normalized.startsWith("groq:") ||
+            normalized.startsWith("openrouter:")
     }
 }
 

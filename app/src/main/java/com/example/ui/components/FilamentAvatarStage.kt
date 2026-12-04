@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -290,7 +291,7 @@ private fun ComposeHologramFallbackRig(
         label = "lip_pulse"
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
@@ -302,6 +303,7 @@ private fun ComposeHologramFallbackRig(
             },
         contentAlignment = Alignment.Center
     ) {
+        val orbSize = (maxHeight * 0.62f).coerceIn(72.dp, 188.dp)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val baseRadius = (size.minDimension * 0.34f).coerceAtLeast(1f)
@@ -362,7 +364,7 @@ private fun ComposeHologramFallbackRig(
                     width = if (isMicListening || isTtsSpeaking) 3.dp else 2.dp,
                     color = if (isTtsSpeaking) CyberCyan else accent
                 ),
-                modifier = Modifier.size(188.dp)
+                modifier = Modifier.size(orbSize)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.lilith_icon),
@@ -371,7 +373,7 @@ private fun ComposeHologramFallbackRig(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically

@@ -46,7 +46,9 @@ data class HarnessSettingsState(
     val swarmMode: String = "Hybrid",
     val soulBanterEnabled: Boolean = false,
     val allowDeviceActions: Boolean = false,
-    val activeProjectId: String = "lilith_core"
+    val activeProjectId: String = "lilith_core",
+    val soulPreset: String = "velvet-vixen",
+    val witMode: String = "Dark Humor"
 )
 
 class HarnessPreferences(private val context: Context) {
@@ -83,6 +85,8 @@ class HarnessPreferences(private val context: Context) {
         val SOUL_BANTER = booleanPreferencesKey("soul_banter")
         val ALLOW_DEVICE_ACTIONS = booleanPreferencesKey("allow_device_actions")
         val ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
+        val SOUL_PRESET = stringPreferencesKey("soul_preset")
+        val WIT_MODE = stringPreferencesKey("wit_mode")
     }
 
     val settingsFlow: Flow<HarnessSettingsState> = context.lilithDataStore.data.map { prefs ->
@@ -119,7 +123,9 @@ class HarnessPreferences(private val context: Context) {
             swarmMode = prefs[Keys.SWARM_MODE] ?: "Hybrid",
             soulBanterEnabled = prefs[Keys.SOUL_BANTER] ?: false,
             allowDeviceActions = prefs[Keys.ALLOW_DEVICE_ACTIONS] ?: false,
-            activeProjectId = prefs[Keys.ACTIVE_PROJECT_ID] ?: "lilith_core"
+            activeProjectId = prefs[Keys.ACTIVE_PROJECT_ID] ?: "lilith_core",
+            soulPreset = prefs[Keys.SOUL_PRESET] ?: "velvet-vixen",
+            witMode = prefs[Keys.WIT_MODE] ?: "Dark Humor"
         )
     }
 
@@ -169,4 +175,6 @@ class HarnessPreferences(private val context: Context) {
     suspend fun setSoulBanter(enabled: Boolean) = update { it[Keys.SOUL_BANTER] = enabled }
     suspend fun setAllowDeviceActions(enabled: Boolean) = update { it[Keys.ALLOW_DEVICE_ACTIONS] = enabled }
     suspend fun setActiveProjectId(projectId: String) = update { it[Keys.ACTIVE_PROJECT_ID] = projectId }
+    suspend fun setSoulPreset(preset: String) = update { it[Keys.SOUL_PRESET] = preset }
+    suspend fun setWitMode(witMode: String) = update { it[Keys.WIT_MODE] = witMode }
 }

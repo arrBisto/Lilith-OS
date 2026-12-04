@@ -52,6 +52,9 @@ data class BrainInferRequestEnvelope(
     val soulBanterEnabled: Boolean,
     val thermalThrottled: Boolean,
     val allowDeviceActions: Boolean = false,
+    val harnessTab: String = "agent_chat",
+    val soulPreset: String = "velvet-vixen",
+    val witMode: String = "Dark Humor",
     val activeProjectName: String = "",
     val workspaceRoot: String = "",
     val loopBreakerMaxAttempts: Int = 3,
@@ -118,6 +121,14 @@ data class BrainGeneratedImageEvent(
     val width: Int,
     val height: Int,
     val prompt: String
+)
+
+data class TtsClauseEvent(
+    val id: Long,
+    val pitch: Float,
+    val tempo: Float,
+    val pauseMs: Long,
+    val text: String
 )
 
 @JsonClass(generateAdapter = true)

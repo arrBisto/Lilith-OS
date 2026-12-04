@@ -458,13 +458,50 @@ fun SettingsScreen(
                             )
                             var alias by remember { mutableStateOf("") }
                             var secret by remember { mutableStateOf("") }
-                            OutlinedTextField(value = alias, onValueChange = { alias = it }, label = { Text("Secret Alias (e.g. ANTHROPIC_KEY)") }, modifier = Modifier.fillMaxWidth())
+                            val configuredAliases = remember(vaultEntries) { vaultEntries.map { it.alias }.toSet() }
+                            val recommendedAliases = listOf(
+                                "GEMINI_API_KEY",
+                                "OPENAI_API_KEY",
+                                "ANTHROPIC_API_KEY",
+                                "GROQ_API_KEY",
+                                "OPENROUTER_API_KEY",
+                                "DEEPSEEK_API_KEY",
+                                "GITHUB_PAT"
+                            )
+                            Text("Brain Provider Aliases (tap to fill)", style = MaterialTheme.typography.labelSmall, color = accent)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .testTag("vault_provider_aliases_row"),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                recommendedAliases.forEach { providerAlias ->
+                                    val isSet = configuredAliases.contains(providerAlias)
+                                    FilterChip(
+                                        selected = alias == providerAlias || isSet,
+                                        onClick = { alias = providerAlias },
+                                        label = {
+                                            Text(
+                                                text = if (isSet) "$providerAlias ✓" else providerAlias,
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = alias,
+                                onValueChange = { alias = it },
+                                label = { Text("Secret Alias (e.g. GEMINI_API_KEY)") },
+                                modifier = Modifier.fillMaxWidth().testTag("vault_alias_input")
+                            )
                             OutlinedTextField(
                                 value = secret,
                                 onValueChange = { secret = it },
                                 label = { Text("Secret Value") },
                                 visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().testTag("vault_secret_input")
                             )
                             Button(
                                 onClick = {

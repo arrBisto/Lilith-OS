@@ -32,7 +32,8 @@ data class BrainHarnessHooks(
     val onGotchaRecord: (GotchaEntity) -> Unit,
     val onActionRequest: suspend (request: BrainActionRequest) -> BrainActionResponseOutbound,
     val onImageGenerated: (image: BrainGeneratedImageEvent) -> Unit,
-    val onWorkspaceWrite: (relativePath: String, content: String) -> Unit = { _, _ -> }
+    val onWorkspaceWrite: (relativePath: String, content: String) -> Unit = { _, _ -> },
+    val onTtsClauseReady: (TtsClauseEvent) -> Unit = {}
 )
 
 /**
@@ -56,6 +57,9 @@ class UnixDomainBrainClient(private val context: Context) {
 
     @Volatile
     private var activeSocket: LocalSocket? = null
+
+    @Volatile
+    private var activeRequestId: String? = null
 
     private fun openSocket(socketName: String, timeoutMs: Int): LocalSocket {
         val cleanName = socketName.trim().ifBlank { "lilith_brain_uds" }.removePrefix("@")
@@ -136,6 +140,7 @@ class UnixDomainBrainClient(private val context: Context) {
         }
 
         activeSocket = sock
+        activeRequestId = envelope.requestId
         try {
             val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
             val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
@@ -175,6 +180,9 @@ class UnixDomainBrainClient(private val context: Context) {
                             lastHeartbeatMs = System.currentTimeMillis(),
                             lastSignal = "TASK_HEARTBEAT"
                         )
+                        parseTtsClauseHeartbeat(detail)?.let { clause ->
+                            hooks.onTtsClauseReady(clause)
+                        }
                         hooks.onTaskSignal("TASK_HEARTBEAT", detail)
                     }
 
@@ -309,9 +317,33 @@ class UnixDomainBrainClient(private val context: Context) {
             }
         } finally {
             activeSocket = null
+            activeRequestId = null
             runCatching { sock.close() }
         }
     }.flowOn(Dispatchers.IO)
+
+    private fun parseTtsClauseHeartbeat(detail: String): TtsClauseEvent? {
+        if (!detail.startsWith("TTS_CLAUSE_READY")) return null
+        val match = TTS_CLAUSE_REGEX.find(detail) ?: return null
+        val params = match.groupValues[1]
+        val text = match.groupValues[2].trim()
+        if (text.isBlank()) return null
+
+        val pitch = Regex("""pitch=([0-9]+(?:\.[0-9]+)?)""").find(params)?.groupValues?.get(1)?.toFloatOrNull() ?: 1.0f
+        val tempo = Regex("""tempo=([0-9]+(?:\.[0-9]+)?)""").find(params)?.groupValues?.get(1)?.toFloatOrNull() ?: 1.0f
+        val pauseMs = Regex("""pauseMs=([0-9]+)""").find(params)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        return TtsClauseEvent(
+            id = System.nanoTime(),
+            pitch = pitch.coerceIn(0.5f, 2.0f),
+            tempo = tempo.coerceIn(0.5f, 2.0f),
+            pauseMs = pauseMs.coerceIn(0L, 4000L),
+            text = text
+        )
+    }
+
+    companion object {
+        private val TTS_CLAUSE_REGEX = Regex("""^TTS_CLAUSE_READY\[([^\]]*)]:\s*(.+)$""")
+    }
 
     suspend fun sendVoicePrewarm(
         socketName: String,
@@ -358,9 +390,10 @@ class UnixDomainBrainClient(private val context: Context) {
 
     fun cancelActiveTask(socketName: String, requestId: String? = null) {
         val sock = activeSocket ?: return
+        val resolvedReqId = requestId ?: activeRequestId
         runCatching {
             val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
-            writer.write(simpleAdapter.toJson(BrainSimpleOutbound(type = "CANCEL_TASK", requestId = requestId)))
+            writer.write(simpleAdapter.toJson(BrainSimpleOutbound(type = "CANCEL_TASK", requestId = resolvedReqId)))
             writer.newLine()
             writer.flush()
         }
