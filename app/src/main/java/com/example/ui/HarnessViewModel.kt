@@ -22,6 +22,7 @@ import com.example.data.ai.HybridBrainAiRepository
 import com.example.data.ai.TtsClauseEvent
 import com.example.data.ai.UnixDomainBrainClient
 import com.example.data.github.GitHubCommitWrapper
+import com.example.data.github.GitHubDevicePollOutcome
 import com.example.data.github.GitHubRepoResponse
 import com.example.data.github.GitHubRepository
 import com.example.data.github.GitHubUserRepoItem
@@ -87,6 +88,19 @@ data class GitHubFeedState(
 data class AvatarSpeechTurn(
     val id: Long,
     val text: String
+)
+
+data class GitHubAuthState(
+    val isChecking: Boolean = false,
+    val isConnected: Boolean = false,
+    val username: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val deviceFlowActive: Boolean = false,
+    val userCode: String = "",
+    val verificationUri: String = "https://github.com/login/device",
+    val statusMessage: String = "",
+    val error: String? = null
 )
 
 class HarnessViewModel(application: Application) : AndroidViewModel(application) {
@@ -203,6 +217,9 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val _isGitHubSyncBusy = MutableStateFlow(false)
     val isGitHubSyncBusy: StateFlow<Boolean> = _isGitHubSyncBusy.asStateFlow()
 
+    private val _githubAuthState = MutableStateFlow(GitHubAuthState())
+    val githubAuthState: StateFlow<GitHubAuthState> = _githubAuthState.asStateFlow()
+
     private val _voiceAmplitude = MutableStateFlow(0.15f)
     val voiceAmplitude: StateFlow<Float> = _voiceAmplitude.asStateFlow()
 
@@ -256,6 +273,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     private var heartbeatJob: Job? = null
     private var activeInferenceJob: Job? = null
+    private var githubDevicePollJob: Job? = null
 
     init {
         refreshTelemetryLoop()
@@ -266,6 +284,11 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                 workspace.switchProject(savedId)
             }
             loadProjectFile(workspace.pickDefaultEntryFile())
+            val storedPat = runCatching { withContext(Dispatchers.IO) { vault.decryptSecret("GITHUB_PAT") } }
+                .getOrNull()
+            if (!storedPat.isNullOrBlank()) {
+                refreshGitHubAccountStatus(silent = true)
+            }
         }
         ensureExtraModelsSeeded()
         ensureDefaultSkillsSeeded()
@@ -1546,6 +1569,187 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun refreshGitHubAccountStatus(silent: Boolean = false) {
+        viewModelScope.launch {
+            val storedToken = withContext(Dispatchers.IO) { vault.decryptSecret("GITHUB_PAT").orEmpty() }
+            if (storedToken.isBlank()) {
+                _githubAuthState.value = GitHubAuthState()
+                return@launch
+            }
+            _githubAuthState.value = _githubAuthState.value.copy(
+                isChecking = true,
+                error = null
+            )
+            githubRepo.fetchAuthenticatedUser(storedToken)
+                .onSuccess { profile ->
+                    _githubAuthState.value = _githubAuthState.value.copy(
+                        isChecking = false,
+                        isConnected = true,
+                        username = profile.login,
+                        displayName = profile.displayName,
+                        email = profile.email,
+                        deviceFlowActive = false,
+                        userCode = "",
+                        statusMessage = "Signed in as @${profile.login}",
+                        error = null
+                    )
+                    if (!silent) {
+                        _statusBanner.value = "GitHub account verified: @${profile.login}"
+                    }
+                }
+                .onFailure { err ->
+                    _githubAuthState.value = _githubAuthState.value.copy(
+                        isChecking = false,
+                        isConnected = false,
+                        error = if (silent) null else (err.localizedMessage ?: "Could not verify saved GitHub token")
+                    )
+                }
+        }
+    }
+
+    fun completeGitHubSignInWithToken(rawToken: String) {
+        val clean = rawToken.trim()
+        if (clean.isBlank()) {
+            _githubAuthState.value = _githubAuthState.value.copy(
+                error = "Paste a GitHub token first, or use Browser Sign-In above."
+            )
+            return
+        }
+        haptic()
+        viewModelScope.launch {
+            _githubAuthState.value = _githubAuthState.value.copy(
+                isChecking = true,
+                error = null,
+                statusMessage = "Verifying GitHub credentials..."
+            )
+            val profileRes = githubRepo.fetchAuthenticatedUser(clean)
+            profileRes.onSuccess { profile ->
+                val saved = vault.saveSecret("GITHUB_PAT", clean)
+                if (saved.isFailure) {
+                    _githubAuthState.value = _githubAuthState.value.copy(
+                        isChecking = false,
+                        error = saved.exceptionOrNull()?.message ?: "Keystore encryption error"
+                    )
+                    return@onSuccess
+                }
+                githubDevicePollJob?.cancel()
+                githubDevicePollJob = null
+                _githubAuthState.value = GitHubAuthState(
+                    isChecking = false,
+                    isConnected = true,
+                    username = profile.login,
+                    displayName = profile.displayName,
+                    email = profile.email,
+                    deviceFlowActive = false,
+                    userCode = "",
+                    statusMessage = "Signed in as @${profile.login}",
+                    error = null
+                )
+                _statusBanner.value = "Signed in to GitHub as @${profile.login}"
+                loadMyGitHubRepos()
+            }.onFailure { err ->
+                _githubAuthState.value = _githubAuthState.value.copy(
+                    isChecking = false,
+                    error = err.localizedMessage ?: "GitHub rejected this token (check network or scopes)"
+                )
+            }
+        }
+    }
+
+    fun startGitHubDeviceSignIn(
+        clientIdInput: String,
+        onVerificationReady: (uri: String, userCode: String) -> Unit
+    ) {
+        val cleanClientId = clientIdInput.trim()
+        if (cleanClientId.isBlank()) {
+            _githubAuthState.value = _githubAuthState.value.copy(
+                error = "Enter your GitHub OAuth App Client ID first, or use Browser Token Sign-In below."
+            )
+            return
+        }
+        haptic(heavy = true)
+        githubDevicePollJob?.cancel()
+        viewModelScope.launch {
+            prefs.setGitHubOAuthClientId(cleanClientId)
+            _githubAuthState.value = _githubAuthState.value.copy(
+                isChecking = true,
+                error = null,
+                statusMessage = "Requesting GitHub verification code..."
+            )
+            val codeRes = githubRepo.requestDeviceCode(cleanClientId)
+            codeRes.onFailure { err ->
+                _githubAuthState.value = _githubAuthState.value.copy(
+                    isChecking = false,
+                    deviceFlowActive = false,
+                    error = err.localizedMessage ?: "Failed to start GitHub Device Flow"
+                )
+            }.onSuccess { info ->
+                _githubAuthState.value = _githubAuthState.value.copy(
+                    isChecking = false,
+                    deviceFlowActive = true,
+                    userCode = info.userCode,
+                    verificationUri = info.verificationUri,
+                    statusMessage = "Enter code ${info.userCode} in browser & approve access...",
+                    error = null
+                )
+                onVerificationReady(info.verificationUri, info.userCode)
+                githubDevicePollJob = viewModelScope.launch {
+                    val deadlineMs = System.currentTimeMillis() + (info.expiresInSec * 1000L)
+                    var intervalSec = info.intervalSec
+                    while (System.currentTimeMillis() < deadlineMs) {
+                        delay(intervalSec * 1000L)
+                        when (val outcome = githubRepo.pollDeviceAccessToken(cleanClientId, info.deviceCode, intervalSec)) {
+                            is GitHubDevicePollOutcome.Pending -> {
+                                intervalSec = outcome.nextIntervalSec
+                            }
+                            is GitHubDevicePollOutcome.SlowDown -> {
+                                intervalSec = outcome.nextIntervalSec
+                            }
+                            is GitHubDevicePollOutcome.Success -> {
+                                completeGitHubSignInWithToken(outcome.accessToken)
+                                return@launch
+                            }
+                            is GitHubDevicePollOutcome.Failed -> {
+                                _githubAuthState.value = _githubAuthState.value.copy(
+                                    deviceFlowActive = false,
+                                    error = outcome.message
+                                )
+                                return@launch
+                            }
+                        }
+                    }
+                    _githubAuthState.value = _githubAuthState.value.copy(
+                        deviceFlowActive = false,
+                        error = "Device code expired before authorization completed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelGitHubDeviceSignIn() {
+        githubDevicePollJob?.cancel()
+        githubDevicePollJob = null
+        _githubAuthState.value = _githubAuthState.value.copy(
+            deviceFlowActive = false,
+            userCode = "",
+            statusMessage = "",
+            error = null
+        )
+    }
+
+    fun signOutGitHub() {
+        haptic(heavy = true)
+        githubDevicePollJob?.cancel()
+        githubDevicePollJob = null
+        viewModelScope.launch {
+            vault.deleteSecret("GITHUB_PAT")
+            _userGitHubRepos.value = emptyList()
+            _githubAuthState.value = GitHubAuthState()
+            _statusBanner.value = "Signed out of GitHub and cleared encrypted token."
+        }
+    }
+
     // --- Terminal / Sandbox ---
     fun toggleSandboxNetwork() {
         haptic()
@@ -2247,11 +2451,20 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val res = vault.saveSecret(alias, secret)
             _statusBanner.value = if (res.isSuccess) "Encrypted '$alias' in AndroidKeyStore." else res.exceptionOrNull()?.message
+            if (res.isSuccess && alias.trim().equals("GITHUB_PAT", ignoreCase = true)) {
+                refreshGitHubAccountStatus(silent = false)
+            }
         }
     }
 
     fun deleteVaultSecret(alias: String) {
-        viewModelScope.launch { vault.deleteSecret(alias) }
+        viewModelScope.launch {
+            vault.deleteSecret(alias)
+            if (alias.trim().equals("GITHUB_PAT", ignoreCase = true)) {
+                _githubAuthState.value = GitHubAuthState()
+                _userGitHubRepos.value = emptyList()
+            }
+        }
     }
 
     fun keystoreStatus(): KeystoreStatus = vault.getKeystoreStatus()
@@ -2300,6 +2513,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         workspace.stop()
         heartbeatJob?.cancel()
         activeInferenceJob?.cancel()
+        githubDevicePollJob?.cancel()
         super.onCleared()
     }
 }

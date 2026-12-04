@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.LilithDatabase
 import kotlinx.coroutines.runBlocking
@@ -132,12 +133,22 @@ class ExampleRobolectricTest {
     advanceTimeAndWait(250L)
     composeRule.onNodeWithText("BrainTestRepo").assertIsDisplayed()
 
-    // Back to Dashboard -> Settings tab -> expand Vault & Security via search
+    // Back to Dashboard -> Settings tab -> verify GitHub Sign-In dialog & Vault & Security
     composeRule.onNodeWithTag("home_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("orbital_node_settings").performClick()
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("settings_search_input").assertIsDisplayed().performTextInput("Vault")
+    composeRule.onNodeWithTag("settings_search_input").assertIsDisplayed().performTextReplacement("GitHub")
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("github_signin_button").assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("github_browser_token_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("github_signin_token_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("github_signin_verify_button").assertIsDisplayed()
+    composeRule.onNodeWithText("Close").performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("settings_search_input").performTextReplacement("Vault")
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("vault_provider_aliases_row").assertIsDisplayed()
   }

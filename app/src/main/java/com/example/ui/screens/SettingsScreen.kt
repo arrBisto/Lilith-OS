@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -32,10 +35,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -43,13 +51,18 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Rule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +77,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +91,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -91,6 +106,7 @@ import com.example.data.local.ModelConfigEntity
 import com.example.data.local.PluginEntity
 import com.example.data.local.SavedProfileEntity
 import com.example.data.local.VaultSecretEntry
+import com.example.ui.GitHubAuthState
 import com.example.ui.components.LilithTopBar
 import com.example.ui.model.HarnessTab
 import com.example.ui.theme.CyberDanger
@@ -113,6 +129,7 @@ fun SettingsScreen(
     vaultEntries: List<VaultSecretEntry>,
     keystoreStatus: KeystoreStatus,
     brainConnectionState: BrainConnectionState,
+    githubAuthState: GitHubAuthState,
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
     onHomeClick: () -> Unit,
@@ -125,6 +142,11 @@ fun SettingsScreen(
     onToggleDirective: (DirectiveRuleEntity, Boolean) -> Unit,
     onAddDirective: (String, String, String, String) -> Unit,
     onSetGitHubConfig: (String, String, Boolean, Boolean) -> Unit,
+    onRefreshGitHubAuth: () -> Unit,
+    onStartGitHubDeviceSignIn: (String, (String, String) -> Unit) -> Unit,
+    onCancelGitHubDeviceSignIn: () -> Unit,
+    onCompleteGitHubTokenSignIn: (String) -> Unit,
+    onSignOutGitHub: () -> Unit,
     onSelectModel: (String) -> Unit,
     onSetAiFailover: (Boolean) -> Unit,
     onSetSwarmBots: (Int) -> Unit,
@@ -146,6 +168,7 @@ fun SettingsScreen(
     val accent = MaterialTheme.colorScheme.primary
     var searchQuery by remember { mutableStateOf("") }
     var expandedSection by remember { mutableStateOf<String?>("UI & Themes") }
+    var showGitHubSignInDialog by remember { mutableStateOf(false) }
 
     val modelsPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { onMapFolder("models", it) }
     val avatarsPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { onMapFolder("avatars", it) }
@@ -320,14 +343,108 @@ fun SettingsScreen(
                             var autoCommit by remember(settings.githubAutoCommit) { mutableStateOf(settings.githubAutoCommit) }
                             var pat by remember { mutableStateOf("") }
 
+                            Surface(
+                                color = CyberSurfaceElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (githubAuthState.isConnected) accent else MaterialTheme.colorScheme.outline
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (githubAuthState.isConnected) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle,
+                                                contentDescription = null,
+                                                tint = if (githubAuthState.isConnected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = if (githubAuthState.isConnected) {
+                                                        "@${githubAuthState.username}"
+                                                    } else {
+                                                        "GitHub Account Not Connected"
+                                                    },
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = if (githubAuthState.isConnected) accent else MaterialTheme.colorScheme.onSurface,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        githubAuthState.isChecking -> "Verifying GitHub session..."
+                                                        githubAuthState.isConnected && githubAuthState.email.isNotBlank() ->
+                                                            "${githubAuthState.displayName} • ${githubAuthState.email}"
+                                                        githubAuthState.isConnected ->
+                                                            "${githubAuthState.displayName} • Token stored in Keystore"
+                                                        else -> "Sign in with your GitHub email or paste a token below"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        if (githubAuthState.isConnected) {
+                                            IconButton(
+                                                onClick = onRefreshGitHubAuth,
+                                                modifier = Modifier.testTag("github_refresh_account_button")
+                                            ) {
+                                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh GitHub account", tint = accent)
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { showGitHubSignInDialog = true },
+                                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
+                                            modifier = Modifier.weight(1f).testTag("github_signin_button")
+                                        ) {
+                                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (githubAuthState.isConnected) "Switch Account" else "Sign in with GitHub",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        if (githubAuthState.isConnected) {
+                                            OutlinedButton(
+                                                onClick = onSignOutGitHub,
+                                                border = BorderStroke(1.dp, CyberDanger),
+                                                modifier = Modifier.testTag("github_signout_button")
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, tint = CyberDanger, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Sign Out", color = CyberDanger, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             OutlinedTextField(value = repoUrl, onValueChange = { repoUrl = it }, label = { Text("Repo URL or owner/repo") }, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(value = branch, onValueChange = { branch = it }, label = { Text("Default Branch") }, modifier = Modifier.fillMaxWidth())
                             OutlinedTextField(
                                 value = pat,
                                 onValueChange = { pat = it },
-                                label = { Text("GitHub OAuth / PAT (stored in Keystore)") },
+                                label = { Text("Or Paste GitHub PAT Manually (Keystore)") },
                                 visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().testTag("github_manual_pat_input")
                             )
                             SettingSwitchRow("Auto-Pull on Tab Open", autoPull, accent) { autoPull = it }
                             SettingSwitchRow("Auto-Commit on inotify Save", autoCommit, accent) { autoCommit = it }
@@ -608,6 +725,274 @@ fun SettingsScreen(
             }
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
+    }
+
+    if (showGitHubSignInDialog) {
+        GitHubSignInDialog(
+            accent = accent,
+            context = context,
+            initialClientId = settings.githubOAuthClientId,
+            authState = githubAuthState,
+            onStartDeviceSignIn = onStartGitHubDeviceSignIn,
+            onCancelDeviceSignIn = onCancelGitHubDeviceSignIn,
+            onCompleteTokenSignIn = onCompleteGitHubTokenSignIn,
+            onDismiss = {
+                onCancelGitHubDeviceSignIn()
+                showGitHubSignInDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun GitHubSignInDialog(
+    accent: Color,
+    context: Context,
+    initialClientId: String,
+    authState: GitHubAuthState,
+    onStartDeviceSignIn: (String, (String, String) -> Unit) -> Unit,
+    onCancelDeviceSignIn: () -> Unit,
+    onCompleteTokenSignIn: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var pastedToken by remember { mutableStateOf("") }
+    var oauthClientId by remember(initialClientId) { mutableStateOf(initialClientId) }
+    var showDeviceFlowPanel by remember { mutableStateOf(authState.deviceFlowActive || initialClientId.isNotBlank()) }
+    var hadConnectedOnOpen by remember { mutableStateOf(authState.isConnected) }
+
+    LaunchedEffect(authState.isConnected) {
+        if (!hadConnectedOnOpen && authState.isConnected) {
+            onDismiss()
+        }
+        if (!authState.isConnected) {
+            hadConnectedOnOpen = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CyberSurfaceCard,
+        title = {
+            Text(
+                text = "SIGN IN WITH GITHUB",
+                style = MaterialTheme.typography.titleMedium,
+                color = accent,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Sign in with your GitHub email & password in your browser to authorize repo browsing, pulls, pushes, and CI/CD sync. Credentials are encrypted inside AndroidKeyStore.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    color = CyberSurfaceElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "1. Quick Browser Sign-In (Recommended)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = accent
+                        )
+                        Text(
+                            text = "Opens github.com with repo, workflow & user:email scopes pre-selected. Sign in with your email, generate token, and paste it below.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = {
+                                openGitHubBrowserUrl(
+                                    context,
+                                    "https://github.com/settings/tokens/new?scopes=repo,workflow,read:user,user:email&description=Lilith-OS-Harness"
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
+                            modifier = Modifier.fillMaxWidth().testTag("github_browser_token_button")
+                        ) {
+                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open GitHub Sign-In in Browser")
+                        }
+                        OutlinedTextField(
+                            value = pastedToken,
+                            onValueChange = { pastedToken = it },
+                            label = { Text("Paste Authorized GitHub Token") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("github_signin_token_input")
+                        )
+                        Button(
+                            onClick = { onCompleteTokenSignIn(pastedToken) },
+                            enabled = !authState.isChecking,
+                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
+                            modifier = Modifier.fillMaxWidth().testTag("github_signin_verify_button")
+                        ) {
+                            if (authState.isChecking && !authState.deviceFlowActive) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = OledBlack,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text("Verify Email & Connect")
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDeviceFlowPanel = !showDeviceFlowPanel }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "2. OAuth Device Code Flow (Custom OAuth App)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accent
+                    )
+                    Icon(
+                        imageVector = if (showDeviceFlowPanel) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = accent
+                    )
+                }
+
+                if (showDeviceFlowPanel) {
+                    Surface(
+                        color = CyberSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = oauthClientId,
+                                onValueChange = { oauthClientId = it },
+                                label = { Text("GitHub OAuth App Client ID") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("github_oauth_client_id_input")
+                            )
+                            if (authState.deviceFlowActive && authState.userCode.isNotBlank()) {
+                                Surface(
+                                    color = OledBlack,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, accent)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text("One-Time Verification Code:", style = MaterialTheme.typography.labelSmall)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = authState.userCode,
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                color = accent
+                                            )
+                                            IconButton(
+                                                onClick = { copyToClipboard(context, "GitHub Device Code", authState.userCode) }
+                                            ) {
+                                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = accent)
+                                            }
+                                        }
+                                        Text(
+                                            text = authState.statusMessage,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                onClick = { openGitHubBrowserUrl(context, authState.verificationUri) },
+                                                border = BorderStroke(1.dp, accent),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("Open Browser", style = MaterialTheme.typography.labelSmall, color = accent)
+                                            }
+                                            OutlinedButton(
+                                                onClick = onCancelDeviceSignIn,
+                                                border = BorderStroke(1.dp, CyberDanger)
+                                            ) {
+                                                Text("Cancel", style = MaterialTheme.typography.labelSmall, color = CyberDanger)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        onStartDeviceSignIn(oauthClientId) { uri, code ->
+                                            copyToClipboard(context, "GitHub Device Code", code)
+                                            openGitHubBrowserUrl(context, uri)
+                                        }
+                                    },
+                                    border = BorderStroke(1.dp, accent),
+                                    modifier = Modifier.fillMaxWidth().testTag("github_device_signin_button")
+                                ) {
+                                    Text("Authorize via Browser Code", color = accent)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                authState.error?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                    Text(
+                        text = errMsg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyberDanger
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = accent)
+            }
+        }
+    )
+}
+
+private fun openGitHubBrowserUrl(context: Context, rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (!trimmed.startsWith("https://github.com/")) return false
+    return runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        true
+    }.getOrDefault(false)
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 }
 

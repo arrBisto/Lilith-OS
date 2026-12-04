@@ -11,12 +11,16 @@ import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
+import retrofit2.http.Field
+import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.Headers
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.Url
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -185,7 +189,95 @@ data class GitHubPushResult(
     val filesPushed: Int
 )
 
+@JsonClass(generateAdapter = true)
+data class GitHubAuthenticatedUser(
+    val login: String,
+    val name: String? = null,
+    val email: String? = null,
+    @Json(name = "avatar_url") val avatarUrl: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubUserEmail(
+    val email: String,
+    val primary: Boolean = false,
+    val verified: Boolean = false,
+    val visibility: String? = null
+)
+
+data class GitHubUserProfile(
+    val login: String,
+    val displayName: String,
+    val email: String,
+    val avatarUrl: String
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubOAuthDeviceCodeResponse(
+    @Json(name = "device_code") val deviceCode: String = "",
+    @Json(name = "user_code") val userCode: String = "",
+    @Json(name = "verification_uri") val verificationUri: String = "https://github.com/login/device",
+    @Json(name = "expires_in") val expiresIn: Int = 900,
+    val interval: Int = 5,
+    val error: String? = null,
+    @Json(name = "error_description") val errorDescription: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubOAuthTokenResponse(
+    @Json(name = "access_token") val accessToken: String? = null,
+    @Json(name = "token_type") val tokenType: String? = null,
+    val scope: String? = null,
+    val error: String? = null,
+    @Json(name = "error_description") val errorDescription: String? = null,
+    val interval: Int? = null
+)
+
+data class GitHubDeviceCodeInfo(
+    val deviceCode: String,
+    val userCode: String,
+    val verificationUri: String,
+    val expiresInSec: Int,
+    val intervalSec: Int
+)
+
+sealed interface GitHubDevicePollOutcome {
+    data class Success(val accessToken: String, val scope: String) : GitHubDevicePollOutcome
+    data class Pending(val nextIntervalSec: Int) : GitHubDevicePollOutcome
+    data class SlowDown(val nextIntervalSec: Int) : GitHubDevicePollOutcome
+    data class Failed(val message: String) : GitHubDevicePollOutcome
+}
+
 interface GitHubApi {
+    @GET("user")
+    suspend fun getAuthenticatedUser(
+        @Header("Authorization") authHeader: String
+    ): GitHubAuthenticatedUser
+
+    @GET("user/emails")
+    suspend fun getUserEmails(
+        @Header("Authorization") authHeader: String
+    ): List<GitHubUserEmail>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @POST
+    suspend fun requestDeviceCode(
+        @Url url: String,
+        @Field("client_id") clientId: String,
+        @Field("scope") scope: String
+    ): GitHubOAuthDeviceCodeResponse
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @POST
+    suspend fun pollDeviceToken(
+        @Url url: String,
+        @Field("client_id") clientId: String,
+        @Field("device_code") deviceCode: String,
+        @Field("grant_type") grantType: String = "urn:ietf:params:oauth:grant-type:device_code"
+    ): GitHubOAuthTokenResponse
+
     @GET("user/repos")
     suspend fun listUserRepos(
         @Query("sort") sort: String = "updated",
@@ -338,10 +430,104 @@ class GitHubRepository {
             }
         }
 
+    suspend fun fetchAuthenticatedUser(token: String): Result<GitHubUserProfile> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanToken = token.trim()
+                if (cleanToken.isBlank()) error("GitHub token is empty.")
+                val auth = "Bearer $cleanToken"
+                val user = api.getAuthenticatedUser(auth)
+                var resolvedEmail = user.email.orEmpty()
+                if (resolvedEmail.isBlank()) {
+                    val emails = runCatching { api.getUserEmails(auth) }.getOrDefault(emptyList())
+                    resolvedEmail = emails.firstOrNull { it.primary && it.verified }?.email
+                        ?: emails.firstOrNull { it.verified }?.email
+                        ?: emails.firstOrNull()?.email
+                        ?: ""
+                }
+                GitHubUserProfile(
+                    login = user.login,
+                    displayName = user.name?.takeIf { it.isNotBlank() } ?: user.login,
+                    email = resolvedEmail,
+                    avatarUrl = user.avatarUrl.orEmpty()
+                )
+            }
+        }
+
+    suspend fun requestDeviceCode(
+        clientId: String,
+        scope: String = "repo workflow read:user user:email"
+    ): Result<GitHubDeviceCodeInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanClientId = clientId.trim()
+            if (cleanClientId.isBlank()) {
+                error("Enter a GitHub OAuth App Client ID first, or use Browser Token Sign-In below.")
+            }
+            val resp = api.requestDeviceCode(
+                url = "https://github.com/login/device/code",
+                clientId = cleanClientId,
+                scope = scope
+            )
+            if (!resp.error.isNullOrBlank()) {
+                error(resp.errorDescription?.takeIf { it.isNotBlank() } ?: resp.error)
+            }
+            if (resp.deviceCode.isBlank() || resp.userCode.isBlank()) {
+                error("GitHub did not return a device verification code. Check your OAuth App Client ID (Device Flow must be enabled in GitHub OAuth App settings).")
+            }
+            val safeUri = resp.verificationUri.takeIf {
+                it.startsWith("https://github.com/")
+            } ?: "https://github.com/login/device"
+            GitHubDeviceCodeInfo(
+                deviceCode = resp.deviceCode,
+                userCode = resp.userCode,
+                verificationUri = safeUri,
+                expiresInSec = resp.expiresIn.coerceIn(60, 1800),
+                intervalSec = resp.interval.coerceIn(5, 30)
+            )
+        }
+    }
+
+    suspend fun pollDeviceAccessToken(
+        clientId: String,
+        deviceCode: String,
+        currentIntervalSec: Int
+    ): GitHubDevicePollOutcome = withContext(Dispatchers.IO) {
+        runCatching {
+            val resp = api.pollDeviceToken(
+                url = "https://github.com/login/oauth/access_token",
+                clientId = clientId.trim(),
+                deviceCode = deviceCode
+            )
+            val token = resp.accessToken
+            if (!token.isNullOrBlank()) {
+                GitHubDevicePollOutcome.Success(
+                    accessToken = token,
+                    scope = resp.scope.orEmpty()
+                )
+            } else {
+                when (resp.error) {
+                    "authorization_pending" -> GitHubDevicePollOutcome.Pending(currentIntervalSec)
+                    "slow_down" -> GitHubDevicePollOutcome.SlowDown(
+                        (resp.interval ?: (currentIntervalSec + 5)).coerceAtLeast(currentIntervalSec + 5)
+                    )
+                    "expired_token" -> GitHubDevicePollOutcome.Failed("Device code expired. Start Sign-In again.")
+                    "access_denied" -> GitHubDevicePollOutcome.Failed("GitHub authorization was cancelled in browser.")
+                    else -> GitHubDevicePollOutcome.Failed(
+                        resp.errorDescription?.takeIf { it.isNotBlank() }
+                            ?: resp.error
+                            ?: "Unknown OAuth error"
+                    )
+                }
+            }
+        }.getOrElse { err ->
+            GitHubDevicePollOutcome.Failed(err.localizedMessage ?: "Network error polling GitHub OAuth")
+        }
+    }
+
     suspend fun listMyRepos(token: String): Result<List<GitHubUserRepoItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (token.isBlank()) error("GitHub PAT missing. Save GITHUB_PAT in Vault / Settings.")
+                if (token.isBlank()) error("GitHub token missing. Sign in or save GITHUB_PAT in Settings.")
                 api.listUserRepos(authHeader = "Bearer $token")
             }
         }

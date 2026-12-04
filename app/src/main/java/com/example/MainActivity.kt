@@ -404,6 +404,7 @@ class MainActivity : ComponentActivity() {
                                         val plugins by vm.plugins.collectAsStateWithLifecycle()
                                         val vaultEntries by vm.vault.entries.collectAsStateWithLifecycle()
                                         val brainConnectionState by vm.brainConnectionState.collectAsStateWithLifecycle()
+                                        val githubAuthState by vm.githubAuthState.collectAsStateWithLifecycle()
                                         SettingsScreen(
                                             settings = settings,
                                             profiles = profiles,
@@ -413,6 +414,7 @@ class MainActivity : ComponentActivity() {
                                             vaultEntries = vaultEntries,
                                             keystoreStatus = vm.keystoreStatus(),
                                             brainConnectionState = brainConnectionState,
+                                            githubAuthState = githubAuthState,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
                                             onHomeClick = vm::navigateToDashboard,
@@ -425,6 +427,11 @@ class MainActivity : ComponentActivity() {
                                             onToggleDirective = vm::toggleDirective,
                                             onAddDirective = vm::addDirective,
                                             onSetGitHubConfig = vm::setGitHubConfig,
+                                            onRefreshGitHubAuth = { vm.refreshGitHubAccountStatus(silent = false) },
+                                            onStartGitHubDeviceSignIn = vm::startGitHubDeviceSignIn,
+                                            onCancelGitHubDeviceSignIn = vm::cancelGitHubDeviceSignIn,
+                                            onCompleteGitHubTokenSignIn = vm::completeGitHubSignInWithToken,
+                                            onSignOutGitHub = vm::signOutGitHub,
                                             onSelectModel = vm::selectModel,
                                             onSetAiFailover = vm::setAiFailover,
                                             onSetSwarmBots = vm::setSwarmBots,

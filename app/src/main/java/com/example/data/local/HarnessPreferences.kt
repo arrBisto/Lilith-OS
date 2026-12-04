@@ -48,7 +48,8 @@ data class HarnessSettingsState(
     val allowDeviceActions: Boolean = false,
     val activeProjectId: String = "lilith_core",
     val soulPreset: String = "velvet-vixen",
-    val witMode: String = "Dark Humor"
+    val witMode: String = "Dark Humor",
+    val githubOAuthClientId: String = ""
 )
 
 class HarnessPreferences(private val context: Context) {
@@ -87,6 +88,7 @@ class HarnessPreferences(private val context: Context) {
         val ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
         val SOUL_PRESET = stringPreferencesKey("soul_preset")
         val WIT_MODE = stringPreferencesKey("wit_mode")
+        val GITHUB_OAUTH_CLIENT_ID = stringPreferencesKey("github_oauth_client_id")
     }
 
     val settingsFlow: Flow<HarnessSettingsState> = context.lilithDataStore.data.map { prefs ->
@@ -125,7 +127,8 @@ class HarnessPreferences(private val context: Context) {
             allowDeviceActions = prefs[Keys.ALLOW_DEVICE_ACTIONS] ?: false,
             activeProjectId = prefs[Keys.ACTIVE_PROJECT_ID] ?: "lilith_core",
             soulPreset = prefs[Keys.SOUL_PRESET] ?: "velvet-vixen",
-            witMode = prefs[Keys.WIT_MODE] ?: "Dark Humor"
+            witMode = prefs[Keys.WIT_MODE] ?: "Dark Humor",
+            githubOAuthClientId = prefs[Keys.GITHUB_OAUTH_CLIENT_ID] ?: ""
         )
     }
 
@@ -177,4 +180,7 @@ class HarnessPreferences(private val context: Context) {
     suspend fun setActiveProjectId(projectId: String) = update { it[Keys.ACTIVE_PROJECT_ID] = projectId }
     suspend fun setSoulPreset(preset: String) = update { it[Keys.SOUL_PRESET] = preset }
     suspend fun setWitMode(witMode: String) = update { it[Keys.WIT_MODE] = witMode }
+    suspend fun setGitHubOAuthClientId(clientId: String) = update {
+        it[Keys.GITHUB_OAUTH_CLIENT_ID] = clientId.trim()
+    }
 }
