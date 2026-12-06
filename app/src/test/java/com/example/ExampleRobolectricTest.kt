@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -120,16 +121,25 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("chatbox_send_button").assertIsDisplayed()
     composeRule.onNodeWithText("Actions: OFF").assertIsDisplayed()
 
-    // Back to Dashboard -> Avatar tab (verifies 3D Model + AI Model dropdowns + Hologram Fallback)
+    // Back to Dashboard -> Avatar tab (verifies clean stage, talk button, Settings button below Home, and Settings overlay)
     composeRule.onNodeWithTag("home_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("orbital_node_avatar").performClick()
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("avatar_open_voice_chat_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_stage_container").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_renderer_badge").assertIsDisplayed()
-    composeRule.onNodeWithTag("avatar_soul_preset_strip").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_push_to_talk_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_quick_voice_action").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_settings_button").assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("avatar_settings_overlay").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_3d_model_dropdown").assertIsDisplayed()
+    composeRule.onNodeWithTag("reset_avatar_zoom_button").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_ai_model_dropdown").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_soul_preset_strip").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_open_voice_chat_button").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("close_avatar_settings_button").assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
 
     // Back to Dashboard -> Models tab
     composeRule.onNodeWithTag("home_button").performClick()

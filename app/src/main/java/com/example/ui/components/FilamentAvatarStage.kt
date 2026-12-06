@@ -3,7 +3,9 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import android.view.Choreographer
+import android.view.ScaleGestureDetector
 import android.view.SurfaceView
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -15,7 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +71,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -88,10 +92,16 @@ private object FilamentRuntimeSupport {
     }
 }
 
+private data class LoadedAvatarAsset(
+    val bytes: ByteArray,
+    val isBinaryGlb: Boolean,
+    val baseDir: File?
+)
+
 /**
- * Renders a real Android Filament 3D PBR stage when a valid .glb / .vrm mesh
- * (e.g. /tmp/lilith_os/avatars/rigged_avatar.glb or /storage/emulated/0/Download/vrm models/...)
+ * Renders a real Android Filament 3D PBR stage when a valid .glb / .vrm / .gltf mesh
  * is available and GLES 3.0 initializes, with automatic fallback to the Compose Cyber Hologram Rig.
+ * Supports 1-finger orbit rotation and 2-finger pinch-to-zoom on both 3D Filament and Hologram stages.
  */
 @SuppressLint("ClickableViewAccessibility")
 @Composable
@@ -102,34 +112,45 @@ fun FilamentAvatarStage(
     isLipSyncing: Boolean,
     micRmsLevel: Float,
     accent: Color,
+    zoomResetSignal: Int = 0,
+    onZoomScaleChanged: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
 
-    var loadedGlbBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var activeRendererLabel by remember { mutableStateOf("HOLOGRAM FALLBACK") }
+    var loadedAsset by remember { mutableStateOf<LoadedAvatarAsset?>(null) }
+    var activeRendererLabel by remember { mutableStateOf("HOLOGRAM RIG") }
     var filamentRenderFailed by remember { mutableStateOf(false) }
+    var zoomScale by remember { mutableFloatStateOf(1.0f) }
+
+    LaunchedEffect(zoomResetSignal) {
+        if (zoomResetSignal > 0) {
+            zoomScale = 1.0f
+            onZoomScaleChanged(1.0f)
+        }
+    }
 
     LaunchedEffect(avatarSource) {
         filamentRenderFailed = false
         if (avatarSource.isNullOrBlank()) {
-            loadedGlbBytes = null
-            activeRendererLabel = "HOLOGRAM FALLBACK"
+            loadedAsset = null
+            activeRendererLabel = "HOLOGRAM RIG"
             return@LaunchedEffect
         }
-        val bytes = withContext(Dispatchers.IO) {
-            readAvatarGlbBytes(context, avatarSource)
+        val asset = withContext(Dispatchers.IO) {
+            loadAvatarAsset(context, avatarSource)
         }
-        if (bytes != null && isValidGlbHeader(bytes) && FilamentRuntimeSupport.ensureInitialized()) {
-            loadedGlbBytes = bytes
+        if (asset != null && FilamentRuntimeSupport.ensureInitialized()) {
+            loadedAsset = asset
             activeRendererLabel = "FILAMENT 3D"
         } else {
-            loadedGlbBytes = null
-            activeRendererLabel = if (bytes == null) "HOLOGRAM FALLBACK" else "HOLOGRAM FALLBACK (NO GLES/GLB)"
+            loadedAsset = null
+            activeRendererLabel = if (asset == null) "HOLOGRAM RIG" else "HOLOGRAM FALLBACK"
         }
     }
 
-    val useFilament = loadedGlbBytes != null && !filamentRenderFailed
+    val useFilament = loadedAsset != null && !filamentRenderFailed
+    val zoomLabel = String.format(Locale.US, "%.1fx", zoomScale)
 
     Box(
         modifier = modifier
@@ -139,9 +160,15 @@ fun FilamentAvatarStage(
     ) {
         if (useFilament) {
             FilamentGlbSurface(
-                glbBytes = loadedGlbBytes!!,
+                asset = loadedAsset!!,
                 isSpeakingOrSyncing = isTtsSpeaking || isLipSyncing,
                 isMicListening = isMicListening,
+                zoomScale = zoomScale,
+                zoomResetSignal = zoomResetSignal,
+                onZoomScaleChange = { nextZoom ->
+                    zoomScale = nextZoom
+                    onZoomScaleChanged(nextZoom)
+                },
                 onFailure = {
                     filamentRenderFailed = true
                     activeRendererLabel = "HOLOGRAM FALLBACK"
@@ -153,26 +180,35 @@ fun FilamentAvatarStage(
                 isTtsSpeaking = isTtsSpeaking,
                 isLipSyncing = isLipSyncing,
                 micRmsLevel = micRmsLevel,
-                accent = accent
+                accent = accent,
+                zoomScale = zoomScale,
+                onZoomScaleChange = { nextZoom ->
+                    zoomScale = nextZoom
+                    onZoomScaleChanged(nextZoom)
+                }
             )
         }
 
-        // Renderer Mode Status Badge
+        // Compact Renderer + Zoom Readout Badge (tap when zoomed to reset to 1.0x)
         Surface(
-            color = CyberSurfaceCard.copy(alpha = 0.85f),
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, (if (useFilament) CyberCyan else accent).copy(alpha = 0.65f)),
+            onClick = {
+                zoomScale = 1.0f
+                onZoomScaleChanged(1.0f)
+            },
+            color = CyberSurfaceCard.copy(alpha = 0.78f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, (if (useFilament) CyberCyan else accent).copy(alpha = 0.55f)),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(12.dp)
+                .padding(top = 12.dp, end = 16.dp)
                 .testTag("avatar_renderer_badge")
         ) {
             Text(
-                text = activeRendererLabel,
+                text = "$activeRendererLabel • $zoomLabel",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = if (useFilament) CyberCyan else accent,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
             )
         }
     }
@@ -181,19 +217,23 @@ fun FilamentAvatarStage(
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 private fun FilamentGlbSurface(
-    glbBytes: ByteArray,
+    asset: LoadedAvatarAsset,
     isSpeakingOrSyncing: Boolean,
     isMicListening: Boolean,
+    zoomScale: Float,
+    zoomResetSignal: Int,
+    onZoomScaleChange: (Float) -> Unit,
     onFailure: () -> Unit
 ) {
-    val context = LocalContext.current
     var viewerHolder by remember { mutableStateOf<ModelViewer?>(null) }
 
     val choreographer = remember { Choreographer.getInstance() }
     val startTimeNanos = remember { System.nanoTime() }
 
-    val speakingState by androidx.compose.runtime.rememberUpdatedState(isSpeakingOrSyncing)
-    val listeningState by androidx.compose.runtime.rememberUpdatedState(isMicListening)
+    val speakingState by rememberUpdatedState(isSpeakingOrSyncing)
+    val listeningState by rememberUpdatedState(isMicListening)
+    val latestZoomScale by rememberUpdatedState(zoomScale)
+    val latestOnZoomScaleChange by rememberUpdatedState(onZoomScaleChange)
 
     val frameCallback = remember {
         object : Choreographer.FrameCallback {
@@ -217,6 +257,23 @@ private fun FilamentGlbSurface(
         }
     }
 
+    LaunchedEffect(zoomScale) {
+        val mv = viewerHolder ?: return@LaunchedEffect
+        runCatching {
+            mv.cameraFocalLength = (28f * zoomScale).coerceIn(12f, 96f)
+        }
+    }
+
+    LaunchedEffect(zoomResetSignal) {
+        if (zoomResetSignal > 0) {
+            val mv = viewerHolder ?: return@LaunchedEffect
+            runCatching {
+                mv.cameraFocalLength = 28f
+                mv.transformToUnitCube()
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         choreographer.postFrameCallback(frameCallback)
         onDispose {
@@ -232,8 +289,23 @@ private fun FilamentGlbSurface(
             .testTag("filament_surface_view"),
         factory = { ctx ->
             SurfaceView(ctx).apply {
+                var activeViewer: ModelViewer? = null
+                val scaleDetector = ScaleGestureDetector(
+                    ctx,
+                    object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                        override fun onScale(detector: ScaleGestureDetector): Boolean {
+                            val updated = (latestZoomScale * detector.scaleFactor).coerceIn(0.45f, 3.2f)
+                            latestOnZoomScaleChange(updated)
+                            runCatching {
+                                activeViewer?.cameraFocalLength = (28f * updated).coerceIn(12f, 96f)
+                            }
+                            return true
+                        }
+                    }
+                )
                 val created = runCatching {
                     ModelViewer(this).apply {
+                        cameraFocalLength = (28f * latestZoomScale).coerceIn(12f, 96f)
                         scene.skybox = Skybox.Builder()
                             .color(0.0f, 0.0f, 0.0f, 1.0f)
                             .build(engine)
@@ -241,24 +313,35 @@ private fun FilamentGlbSurface(
                             .irradiance(1, floatArrayOf(0.85f, 0.92f, 0.96f))
                             .intensity(28_000f)
                             .build(engine)
-                        setOnTouchListener { _, event ->
-                            onTouchEvent(event)
-                            true
-                        }
                     }
                 }.getOrElse {
                     onFailure()
                     null
                 }
+                activeViewer = created
                 viewerHolder = created
+                setOnTouchListener { _, event ->
+                    scaleDetector.onTouchEvent(event)
+                    if (!scaleDetector.isInProgress && event.pointerCount <= 1) {
+                        activeViewer?.onTouchEvent(event)
+                    }
+                    true
+                }
             }
         },
         update = {
             val mv = viewerHolder ?: return@AndroidView
             runCatching {
                 mv.destroyModel()
-                mv.loadModelGlb(ByteBuffer.wrap(glbBytes))
+                if (asset.isBinaryGlb) {
+                    mv.loadModelGlb(ByteBuffer.wrap(asset.bytes))
+                } else {
+                    mv.loadModelGltf(ByteBuffer.wrap(asset.bytes)) { uri ->
+                        resolveGltfResourceBuffer(uri, asset.baseDir)
+                    }
+                }
                 mv.transformToUnitCube()
+                mv.cameraFocalLength = (28f * latestZoomScale).coerceIn(12f, 96f)
             }.onFailure {
                 onFailure()
             }
@@ -272,10 +355,14 @@ private fun ComposeHologramFallbackRig(
     isTtsSpeaking: Boolean,
     isLipSyncing: Boolean,
     micRmsLevel: Float,
-    accent: Color
+    accent: Color,
+    zoomScale: Float,
+    onZoomScaleChange: (Float) -> Unit
 ) {
     var yaw by remember { mutableFloatStateOf(0f) }
     var pitch by remember { mutableFloatStateOf(0f) }
+    val latestZoom by rememberUpdatedState(zoomScale)
+    val latestOnZoomChange by rememberUpdatedState(onZoomScaleChange)
 
     val infinite = rememberInfiniteTransition(label = "avatar_hologram_idle")
     val breathe by infinite.animateFloat(
@@ -295,18 +382,23 @@ private fun ComposeHologramFallbackRig(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    yaw = (yaw + dragAmount.x * 0.18f).coerceIn(-35f, 35f)
-                    pitch = (pitch - dragAmount.y * 0.18f).coerceIn(-25f, 25f)
+                detectTransformGestures { _, pan, zoom, _ ->
+                    if (zoom != 1f) {
+                        val updatedZoom = (latestZoom * zoom).coerceIn(0.45f, 3.2f)
+                        latestOnZoomChange(updatedZoom)
+                    }
+                    if (pan != Offset.Zero) {
+                        yaw = (yaw + pan.x * 0.18f).coerceIn(-40f, 40f)
+                        pitch = (pitch - pan.y * 0.18f).coerceIn(-30f, 30f)
+                    }
                 }
             },
         contentAlignment = Alignment.Center
     ) {
-        val orbSize = (maxHeight * 0.62f).coerceIn(72.dp, 188.dp)
+        val orbSize = (maxHeight * 0.56f).coerceIn(88.dp, 220.dp)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            val baseRadius = (size.minDimension * 0.34f).coerceAtLeast(1f)
+            val baseRadius = (size.minDimension * 0.34f * zoomScale).coerceIn(32f, size.maxDimension * 0.85f)
             val activeBoost = when {
                 isMicListening -> micRmsLevel * 28f
                 isTtsSpeaking || isLipSyncing -> lipPulse * 22f
@@ -318,9 +410,9 @@ private fun ComposeHologramFallbackRig(
                 brush = Brush.radialGradient(
                     listOf(glowColor.copy(alpha = if (isMicListening || isTtsSpeaking) 0.34f else 0.2f), Color.Transparent),
                     center = center,
-                    radius = (size.minDimension * 0.48f).coerceAtLeast(1f)
+                    radius = (baseRadius * 1.4f).coerceAtLeast(1f)
                 ),
-                radius = (size.minDimension * 0.48f).coerceAtLeast(1f),
+                radius = (baseRadius * 1.4f).coerceAtLeast(1f),
                 center = center
             )
 
@@ -352,6 +444,8 @@ private fun ComposeHologramFallbackRig(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.graphicsLayer {
+                scaleX = zoomScale
+                scaleY = zoomScale
                 rotationY = yaw
                 rotationX = pitch
                 translationY = breathe
@@ -403,30 +497,68 @@ private fun ComposeHologramFallbackRig(
     }
 }
 
-private fun readAvatarGlbBytes(context: Context, source: String): ByteArray? {
+private fun loadAvatarAsset(context: Context, source: String): LoadedAvatarAsset? {
     return runCatching {
-        when {
+        var baseDir: File? = null
+        val bytes = when {
             source.startsWith("content://") -> {
                 val uri = Uri.parse(source)
                 context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             }
             source.startsWith("file://") -> {
                 val file = File(Uri.parse(source).path.orEmpty())
+                baseDir = file.parentFile
                 if (file.exists() && file.canRead()) file.readBytes() else null
             }
             else -> {
                 val file = File(source)
+                baseDir = file.parentFile
                 if (file.exists() && file.canRead()) file.readBytes() else null
             }
+        } ?: return null
+
+        when {
+            isValidGlbHeader(bytes) -> LoadedAvatarAsset(bytes = bytes, isBinaryGlb = true, baseDir = baseDir)
+            isValidGltfJson(bytes) -> LoadedAvatarAsset(bytes = bytes, isBinaryGlb = false, baseDir = baseDir)
+            else -> null
         }
     }.getOrNull()
 }
 
+private fun resolveGltfResourceBuffer(uri: String, baseDir: File?): ByteBuffer {
+    if (uri.startsWith("data:", ignoreCase = true)) {
+        val base64Part = uri.substringAfter("base64,", "")
+        if (base64Part.isNotBlank()) {
+            val decoded = Base64.decode(base64Part, Base64.DEFAULT)
+            return ByteBuffer.wrap(decoded)
+        }
+    }
+    if (baseDir != null && !uri.contains("..")) {
+        val cleanRel = Uri.decode(uri).removePrefix("./")
+        val target = File(baseDir, cleanRel)
+        val canonicalBase = runCatching { baseDir.canonicalFile }.getOrNull()
+        val canonicalTarget = runCatching { target.canonicalFile }.getOrNull()
+        if (canonicalBase != null && canonicalTarget != null &&
+            canonicalTarget.path.startsWith(canonicalBase.path + File.separator) &&
+            canonicalTarget.exists() && canonicalTarget.canRead()
+        ) {
+            return ByteBuffer.wrap(canonicalTarget.readBytes())
+        }
+    }
+    return ByteBuffer.allocate(0)
+}
+
 private fun isValidGlbHeader(bytes: ByteArray): Boolean {
     if (bytes.size < 12) return false
-    // Magic "glTF" in little-endian: 0x67, 0x6C, 0x54, 0x46
+    // Magic "glTF" in little-endian: 0x67, 0x6C, 0x54, 0x46 (used by both .glb and .vrm)
     return bytes[0] == 0x67.toByte() &&
         bytes[1] == 0x6C.toByte() &&
         bytes[2] == 0x54.toByte() &&
         bytes[3] == 0x46.toByte()
+}
+
+private fun isValidGltfJson(bytes: ByteArray): Boolean {
+    if (bytes.size < 16) return false
+    val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8).trimStart()
+    return head.startsWith("{") && head.contains("\"asset\"")
 }
