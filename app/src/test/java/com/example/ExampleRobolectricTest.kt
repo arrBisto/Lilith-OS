@@ -90,6 +90,26 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("orbital_node_skills").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("skills_enable_all_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("refresh_remote_skills_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("filter_blender_remote_skills_chip").assertIsDisplayed()
+
+    // Back to Dashboard -> Dynamic Tabs (Inline SVG & Brain tool presets)
+    composeRule.onNodeWithTag("home_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("orbital_node_dynamictabs").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("dynamic_tab_presets_row").assertIsDisplayed()
+    composeRule.onNodeWithText("Maths Graph & Solver").performClick()
+    for (i in 1..15) {
+      advanceTimeAndWait(200L)
+      if (composeRule.onAllNodesWithTag("dynamic_svg_card").fetchSemanticsNodes().isNotEmpty()) {
+        break
+      }
+    }
+    composeRule.onNodeWithTag("dynamic_tabs_list").performScrollToNode(hasTestTag("dynamic_svg_card"))
+    composeRule.onNodeWithTag("dynamic_svg_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("dynamic_tabs_list").performScrollToNode(hasTestTag("dynamic_btn_solveBtn"))
+    composeRule.onNodeWithTag("dynamic_btn_solveBtn").assertIsDisplayed()
 
     // Back to Dashboard -> Chat tab
     composeRule.onNodeWithTag("home_button").performClick()
@@ -151,5 +171,6 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("settings_search_input").performTextReplacement("Vault")
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("vault_provider_aliases_row").assertIsDisplayed()
+    composeRule.onNodeWithText("LILITH_KEYSTORE").assertExists()
   }
 }

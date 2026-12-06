@@ -10,6 +10,8 @@ import android.util.Log
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.example.data.ai.AiRepository
 import com.example.data.ai.AiRequestContext
 import com.example.data.ai.BrainActionRequest
@@ -19,6 +21,9 @@ import com.example.data.ai.BrainGeneratedImageEvent
 import com.example.data.ai.BrainHarnessHooks
 import com.example.data.ai.ChatAttachment
 import com.example.data.ai.HybridBrainAiRepository
+import com.example.data.ai.RemoteSkillEntry
+import com.example.data.ai.SkillsCatalogState
+import com.example.data.ai.TtsAudioFrameEvent
 import com.example.data.ai.TtsClauseEvent
 import com.example.data.ai.UnixDomainBrainClient
 import com.example.data.github.GitHubCommitWrapper
@@ -45,6 +50,8 @@ import com.example.data.local.SkillEntity
 import com.example.data.workspace.ProotWorkspaceManager
 import com.example.data.workspace.WorkspaceFileNode
 import com.example.data.workspace.WorkspaceProjectMetadata
+import com.example.service.ApkInstallOutcome
+import com.example.service.ApkInstaller
 import com.example.service.DeviceTelemetry
 import com.example.service.HarnessKeepAwakeService
 import com.example.service.LilithAccessibilityService
@@ -265,9 +272,19 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val _ttsClauseQueue = MutableStateFlow<List<TtsClauseEvent>>(emptyList())
     val ttsClauseQueue: StateFlow<List<TtsClauseEvent>> = _ttsClauseQueue.asStateFlow()
 
+    private val _ttsAudioFrameQueue = MutableStateFlow<List<TtsAudioFrameEvent>>(emptyList())
+    val ttsAudioFrameQueue: StateFlow<List<TtsAudioFrameEvent>> = _ttsAudioFrameQueue.asStateFlow()
+
+    private val _skillsCatalog = MutableStateFlow(SkillsCatalogState())
+    val skillsCatalog: StateFlow<SkillsCatalogState> = _skillsCatalog.asStateFlow()
+
+    private val _lastCompiledApkPath = MutableStateFlow<String?>(null)
+    val lastCompiledApkPath: StateFlow<String?> = _lastCompiledApkPath.asStateFlow()
+
     @Volatile
     private var currentTurnUsedClauseSync: Boolean = false
 
+    private var lastInferenceRequestId: String? = null
     private var pendingActionDeferred: CompletableDeferred<Boolean>? = null
     private var lastReportedCharging: Boolean? = null
 
@@ -716,37 +733,73 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         _includeRagContext.value = !_includeRagContext.value
     }
 
+    suspend fun resolveSafUriToLocalPath(uri: Uri, enforceImageCap: Boolean = false): String {
+        return withContext(Dispatchers.IO) {
+            val rawName = getFileNameFromUri(uri)
+            val safeName = rawName
+                .replace("..", "_")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "upload_${System.currentTimeMillis()}" }
+            val uploadsDir = File(appContext.filesDir, "uploads").apply { mkdirs() }
+            val outFile = File(uploadsDir, "${System.currentTimeMillis()}_$safeName")
+            val copied = runCatching {
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    outFile.outputStream().use { output -> input.copyTo(output) }
+                    true
+                } ?: false
+            }.getOrDefault(false)
+            if (!copied || !outFile.exists() || !outFile.canRead()) {
+                return@withContext ""
+            }
+            val canonicalUploads = uploadsDir.canonicalFile
+            val canonicalOut = outFile.canonicalFile
+            if (!canonicalOut.path.startsWith(canonicalUploads.path + File.separator)) {
+                runCatching { outFile.delete() }
+                return@withContext ""
+            }
+            if (enforceImageCap && outFile.length() > 4L * 1024L * 1024L) {
+                runCatching {
+                    val bmp = BitmapFactory.decodeFile(outFile.absolutePath)
+                    if (bmp != null) {
+                        val compressed = File(uploadsDir, "compressed_${System.currentTimeMillis()}.jpg")
+                        compressed.outputStream().use { fos ->
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                        }
+                        bmp.recycle()
+                        if (compressed.exists() && compressed.length() <= 4L * 1024L * 1024L) {
+                            outFile.delete()
+                            return@withContext compressed.canonicalPath
+                        }
+                    }
+                }
+            }
+            canonicalOut.absolutePath
+        }
+    }
+
     fun attachPhoto(uri: Uri?) {
         if (uri == null) return
         haptic()
         viewModelScope.launch {
-            val (name, size, cachedPath) = withContext(Dispatchers.IO) {
-                val rawName = getFileNameFromUri(uri)
-                val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                val dir = File(appContext.filesDir, "lilith_attachments").apply { mkdirs() }
-                val outFile = File(dir, "img_${System.currentTimeMillis()}_$safeName")
-                var bytesWritten = getFileSizeFromUri(uri)
-                val copied = runCatching {
-                    appContext.contentResolver.openInputStream(uri)?.use { input ->
-                        outFile.outputStream().use { output ->
-                            bytesWritten = input.copyTo(output)
-                        }
-                        true
-                    } ?: false
-                }.getOrDefault(false)
-                val resolvedPath = if (copied && outFile.exists() && outFile.canRead()) outFile.absolutePath else ""
-                Triple(rawName, bytesWritten, resolvedPath)
+            val rawName = withContext(Dispatchers.IO) { getFileNameFromUri(uri) }
+            val resolvedPath = resolveSafUriToLocalPath(uri, enforceImageCap = true)
+            val size = withContext(Dispatchers.IO) {
+                if (resolvedPath.isNotBlank()) File(resolvedPath).length() else getFileSizeFromUri(uri)
             }
             val att = ChatAttachment(
                 id = "${System.nanoTime()}",
-                displayName = name,
+                displayName = rawName,
                 isImage = true,
                 uriString = uri.toString(),
                 sizeBytes = size,
-                localPath = cachedPath
+                localPath = resolvedPath
             )
             _pendingAttachments.value = _pendingAttachments.value + att
-            _statusBanner.value = "Attached photo: $name"
+            _statusBanner.value = if (size > 4L * 1024L * 1024L) {
+                "Attached photo exceeds 4 MB cap: $rawName"
+            } else {
+                "Attached photo -> uploads/${resolvedPath.substringAfterLast('/')}"
+            }
         }
     }
 
@@ -754,9 +807,10 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         if (uri == null) return
         haptic()
         viewModelScope.launch {
+            val resolvedPath = resolveSafUriToLocalPath(uri, enforceImageCap = false)
             val (name, size, snippet) = withContext(Dispatchers.IO) {
                 val fileName = getFileNameFromUri(uri)
-                val fileSize = getFileSizeFromUri(uri)
+                val fileSize = if (resolvedPath.isNotBlank()) File(resolvedPath).length() else getFileSizeFromUri(uri)
                 val text = runCatching {
                     appContext.contentResolver.openInputStream(uri)?.use { stream ->
                         BufferedReader(InputStreamReader(stream)).readText().take(800)
@@ -770,10 +824,15 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                 isImage = false,
                 uriString = uri.toString(),
                 sizeBytes = size,
-                textSnippet = snippet
+                textSnippet = snippet,
+                localPath = resolvedPath
             )
             _pendingAttachments.value = _pendingAttachments.value + att
-            _statusBanner.value = "Attached file: $name"
+            _statusBanner.value = if (resolvedPath.isNotBlank()) {
+                "Attached file -> uploads/${resolvedPath.substringAfterLast('/')}"
+            } else {
+                "Attached file: $name"
+            }
         }
     }
 
@@ -784,10 +843,11 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     fun stopGeneration() {
         haptic(heavy = true)
-        udsBrainClient.cancelActiveTask(settings.value.udsSocketName)
+        udsBrainClient.cancelActiveTask(settings.value.udsSocketName, lastInferenceRequestId)
         activeInferenceJob?.cancel()
         activeInferenceJob = null
         _ttsClauseQueue.value = emptyList()
+        _ttsAudioFrameQueue.value = emptyList()
         _avatarSpeechTurn.value = null
         _streamingReply.value = ""
         _isBrainBusy.value = false
@@ -795,15 +855,23 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         stopWakeServiceIfIdle()
     }
 
-    fun bargeInCancelAvatar() {
+    fun bargeInCancelAvatar(cancelAll: Boolean = false) {
         _ttsClauseQueue.value = emptyList()
+        _ttsAudioFrameQueue.value = emptyList()
         _avatarSpeechTurn.value = null
         _isAvatarTtsSpeaking.value = false
         _isAvatarLipSyncing.value = false
+        udsBrainClient.sendVoiceBargeIn(
+            socketName = settings.value.udsSocketName,
+            requestId = if (cancelAll) null else lastInferenceRequestId
+        )
         if (_isBrainBusy.value) {
-            stopGeneration()
-        } else {
-            udsBrainClient.cancelActiveTask(settings.value.udsSocketName)
+            activeInferenceJob?.cancel()
+            activeInferenceJob = null
+            _streamingReply.value = ""
+            _isBrainBusy.value = false
+            _brainStatusLabel.value = "VOICE_BARGE_IN // IDLE"
+            stopWakeServiceIfIdle()
         }
     }
 
@@ -811,12 +879,21 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         _ttsClauseQueue.value = _ttsClauseQueue.value.filterNot { it.id == clauseId }
     }
 
+    fun consumeTtsAudioFrame(frameId: Long) {
+        _ttsAudioFrameQueue.value = _ttsAudioFrameQueue.value.filterNot { it.id == frameId }
+    }
+
     fun regenerateLastResponse() {
         val lastUserMsg = chatMessages.value.lastOrNull { it.role == "user" } ?: return
         if (_isBrainBusy.value) return
         haptic()
         activeInferenceJob = viewModelScope.launch {
-            executePromptPipeline(lastUserMsg.content, lastUserMsg.mode, emptyList())
+            executePromptPipeline(
+                prompt = lastUserMsg.content,
+                mode = lastUserMsg.mode,
+                attachments = emptyList(),
+                requestIdOverride = lastInferenceRequestId
+            )
         }
     }
 
@@ -873,11 +950,17 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         prompt: String,
         mode: String,
         attachments: List<ChatAttachment> = emptyList(),
-        emitAvatarSpeechTurn: Boolean = false
+        emitAvatarSpeechTurn: Boolean = false,
+        explicitSkills: List<SkillEntity>? = null,
+        requestIdOverride: String? = null,
+        harnessTabOverride: String? = null
     ) {
         _isBrainBusy.value = true
         currentTurnUsedClauseSync = false
         _ttsClauseQueue.value = emptyList()
+        _ttsAudioFrameQueue.value = emptyList()
+        val activeRequestId = requestIdOverride ?: "req_${System.nanoTime()}"
+        lastInferenceRequestId = activeRequestId
         _brainStatusLabel.value = if (mode == "REA") "REA SANDBOX // INSPECTING" else if (mode == "Craft") "CRAFT ANYTHING // SYNTHESIZING" else "BRAIN THINKING // STREAMING"
         maybeStartWakeService("Lilith-OS Brain", _brainStatusLabel.value)
 
@@ -886,17 +969,47 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         val currentSettings = settings.value
         val currentProject = workspace.activeProject.value
         val currentTab = (_currentScreen.value as? AppScreen.TabScreen)?.tab
-        val resolvedHarnessTab = when {
+        val resolvedHarnessTab = harnessTabOverride ?: when {
             emitAvatarSpeechTurn || currentTab == HarnessTab.AVATAR -> "avatar_chat"
             currentTab == HarnessTab.PROJECTS -> "projects"
             mode == "REA" || mode == "Craft" || currentTab in setOf(
                 HarnessTab.TERMINAL,
                 HarnessTab.PLUGINS,
-                HarnessTab.SKILLS
+                HarnessTab.SKILLS,
+                HarnessTab.DYNAMIC_TABS
             ) -> "coding"
             else -> "agent_chat"
         }
+
+        // Send only explicitly selected or prompt-triggered skills so normal chat/voice turns keep zero bloat
+        val lowerPrompt = prompt.lowercase()
+        val selectedActiveSkills = explicitSkills ?: buildList {
+            skills.value.forEach { skill ->
+                val trigger = skill.triggerCommand.trim().lowercase()
+                val matchesTrigger = trigger.isNotBlank() && lowerPrompt.contains(trigger)
+                val matchesMode = (mode == "REA" && trigger == "/rea") || (mode == "Craft" && trigger == "/craft")
+                if (skill.isEnabled && (matchesTrigger || matchesMode)) {
+                    add(skill)
+                }
+            }
+            _skillsCatalog.value.skills.forEach { remote ->
+                val trigger = remote.triggerCommand.trim().lowercase()
+                if (trigger.isNotBlank() && lowerPrompt.contains(trigger) && none { it.triggerCommand.equals(remote.triggerCommand, true) }) {
+                    add(
+                        SkillEntity(
+                            name = remote.name,
+                            category = remote.category,
+                            description = remote.description,
+                            triggerCommand = remote.triggerCommand,
+                            isEnabled = true
+                        )
+                    )
+                }
+            }
+        }
+
         val reqContext = AiRequestContext(
+            requestId = activeRequestId,
             prompt = prompt,
             mode = mode,
             reasoningMode = _reasoningMode.value,
@@ -904,7 +1017,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             attachments = attachments,
             activeBot = activeBot,
             activeDirectives = directives.value.filter { it.isEnabled },
-            activeSkills = skills.value.filter { it.isEnabled },
+            activeSkills = selectedActiveSkills,
             ragDocs = ragDocs.value,
             gotchas = gotchas.value,
             modelId = activeModel,
@@ -924,10 +1037,28 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         )
 
         var latestText = ""
+        var streamedTtsCursor = 0
         try {
             aiRepository.streamReply(reqContext).collect { partial ->
                 latestText = partial
                 _streamingReply.value = partial
+                if (emitAvatarSpeechTurn && !currentTurnUsedClauseSync && partial.length > streamedTtsCursor) {
+                    val deltaSlice = partial.substring(streamedTtsCursor)
+                    val boundaryIdx = Regex("""[.!?\n]""").findAll(deltaSlice).lastOrNull()?.range?.last
+                    if (boundaryIdx != null && boundaryIdx >= 14) {
+                        val clauseText = deltaSlice.substring(0, boundaryIdx + 1).trim()
+                        streamedTtsCursor += boundaryIdx + 1
+                        if (clauseText.isNotBlank()) {
+                            _ttsClauseQueue.value = _ttsClauseQueue.value + TtsClauseEvent(
+                                id = System.nanoTime(),
+                                pitch = 1.0f,
+                                tempo = 1.0f,
+                                pauseMs = 60L,
+                                text = clauseText
+                            )
+                        }
+                    }
+                }
             }
             if (latestText.isNotBlank()) {
                 dao.insertChatMessage(
@@ -939,10 +1070,23 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                     )
                 )
                 if (emitAvatarSpeechTurn && !currentTurnUsedClauseSync) {
-                    _avatarSpeechTurn.value = AvatarSpeechTurn(
-                        id = System.nanoTime(),
-                        text = latestText
-                    )
+                    val remaining = latestText.drop(streamedTtsCursor).trim()
+                    if (remaining.isNotBlank()) {
+                        if (streamedTtsCursor > 0) {
+                            _ttsClauseQueue.value = _ttsClauseQueue.value + TtsClauseEvent(
+                                id = System.nanoTime(),
+                                pitch = 1.0f,
+                                tempo = 1.0f,
+                                pauseMs = 0L,
+                                text = remaining
+                            )
+                        } else {
+                            _avatarSpeechTurn.value = AvatarSpeechTurn(
+                                id = System.nanoTime(),
+                                text = remaining
+                            )
+                        }
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -2362,6 +2506,149 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    fun refreshRemoteSkillsCatalog(filter: String? = null) {
+        val currentSettings = settings.value
+        if (!currentSettings.udsBridgeEnabled) return
+        viewModelScope.launch {
+            _skillsCatalog.value = _skillsCatalog.value.copy(isLoading = true, error = null)
+            udsBrainClient.listSkills(currentSettings.udsSocketName, filter)
+                .onSuccess { catalog ->
+                    _skillsCatalog.value = catalog
+                }
+                .onFailure { err ->
+                    _skillsCatalog.value = _skillsCatalog.value.copy(
+                        isLoading = false,
+                        error = err.localizedMessage ?: "Brain UDS offline"
+                    )
+                }
+        }
+    }
+
+    fun runRemoteSkill(skill: RemoteSkillEntry) {
+        if (_isBrainBusy.value) {
+            _statusBanner.value = "Brain busy — wait for active task to finish."
+            return
+        }
+        haptic()
+        val skillEntity = SkillEntity(
+            name = skill.name,
+            category = skill.category.ifBlank { "Blender 3D" },
+            description = skill.description,
+            triggerCommand = skill.triggerCommand.ifBlank { "/${skill.name}" },
+            isEnabled = true
+        )
+        val prompt = "${skillEntity.triggerCommand} Run ${skill.name} on active workspace (${workspace.activeProject.value.rootPath})."
+        _statusBanner.value = "Triggering ${skill.name} (${skillEntity.triggerCommand})..."
+        _currentScreen.value = AppScreen.TabScreen(HarnessTab.AGENT)
+        activeInferenceJob = viewModelScope.launch {
+            dao.insertChatMessage(
+                ChatMessageEntity(
+                    role = "user",
+                    content = prompt,
+                    mode = "Standard",
+                    botName = bots.value.firstOrNull { it.isActive }?.name ?: "Lilith Core"
+                )
+            )
+            executePromptPipeline(
+                prompt = prompt,
+                mode = "Standard",
+                attachments = emptyList(),
+                explicitSkills = listOf(skillEntity),
+                harnessTabOverride = "coding"
+            )
+        }
+    }
+
+    fun dispatchDynamicTabAction(tabTitle: String, actionId: String, formValues: Map<String, String>) {
+        if (_isBrainBusy.value) {
+            _statusBanner.value = "Brain busy — wait for active task before dispatching '$actionId'."
+            return
+        }
+        haptic(heavy = true)
+        val workspaceRoot = workspace.activeProject.value.rootPath
+        val paramsBlock = formValues.entries.joinToString("\n") { (k, v) -> "- $k: $v" }
+        val selectedBlenderSkill = formValues["skillName"].orEmpty().trim()
+        val matchedRemote = if (tabTitle.contains("Blender", true) && selectedBlenderSkill.isNotBlank()) {
+            _skillsCatalog.value.skills.firstOrNull { it.name.equals(selectedBlenderSkill, true) }
+                ?: RemoteSkillEntry(
+                    name = selectedBlenderSkill,
+                    triggerCommand = "/$selectedBlenderSkill",
+                    category = "Blender 3D",
+                    installed = true,
+                    description = "Dynamic Tab Blender pipeline execution"
+                )
+        } else {
+            null
+        }
+        val explicitSkillList = matchedRemote?.let {
+            listOf(
+                SkillEntity(
+                    name = it.name,
+                    category = it.category.ifBlank { "Blender 3D" },
+                    description = it.description,
+                    triggerCommand = it.triggerCommand.ifBlank { "/${it.name}" },
+                    isEnabled = true
+                )
+            )
+        }
+
+        val actionPrompt = buildString {
+            appendLine("[DYNAMIC_TAB_ACTION] tab=\"$tabTitle\" action=\"$actionId\" workspaceRoot=\"$workspaceRoot\"")
+            if (matchedRemote != null) {
+                appendLine("${matchedRemote.triggerCommand.ifBlank { "/${matchedRemote.name}" }} Execute ${matchedRemote.name}")
+            }
+            if (paramsBlock.isNotBlank()) {
+                appendLine(paramsBlock)
+            }
+        }.trim()
+
+        activeInferenceJob = viewModelScope.launch {
+            val buildingTask = actionId == "buildBtn" || tabTitle.contains("APK", ignoreCase = true)
+            if (buildingTask) emitHarnessActivity(building = true)
+            try {
+                executePromptPipeline(
+                    prompt = actionPrompt,
+                    mode = "Standard",
+                    attachments = emptyList(),
+                    explicitSkills = explicitSkillList,
+                    harnessTabOverride = if (buildingTask) "build" else "coding"
+                )
+            } finally {
+                if (buildingTask) emitHarnessActivity(building = false)
+            }
+        }
+    }
+
+    fun installCompiledApk(apkPath: String) {
+        haptic(heavy = true)
+        when (val outcome = ApkInstaller.installApk(appContext, apkPath)) {
+            is ApkInstallOutcome.LaunchedInstaller -> {
+                _statusBanner.value = "Launched Android installer for ${outcome.apkName}"
+            }
+            is ApkInstallOutcome.PermissionRequired -> {
+                _statusBanner.value = outcome.message
+            }
+            is ApkInstallOutcome.Failed -> {
+                _statusBanner.value = "APK Install error: ${outcome.reason}"
+            }
+        }
+    }
+
+    fun launchLocalBrainDaemon() {
+        haptic(heavy = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            udsBrainClient.launchBrainDaemon()
+                .onSuccess {
+                    _statusBanner.value = "Started lilith_brain (argv[1]=${appContext.filesDir.absolutePath})"
+                    delay(450L)
+                    pingBrainUds()
+                }
+                .onFailure { err ->
+                    _statusBanner.value = "Brain launch skipped: ${err.message}"
+                }
+        }
+    }
+
     private fun buildBrainHooks(): BrainHarnessHooks {
         return BrainHarnessHooks(
             onTaskSignal = { signal, detail ->
@@ -2431,6 +2718,18 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             onTtsClauseReady = { clause ->
                 currentTurnUsedClauseSync = true
                 _ttsClauseQueue.value = _ttsClauseQueue.value + clause
+            },
+            onTtsAudioFrame = { frame ->
+                currentTurnUsedClauseSync = true
+                _ttsAudioFrameQueue.value = _ttsAudioFrameQueue.value + frame
+            },
+            onSkillsCatalog = { catalog ->
+                _skillsCatalog.value = catalog
+            },
+            onApkCompiled = { apkPath ->
+                _lastCompiledApkPath.value = apkPath
+                _statusBanner.value = "APK compiled & ready: ${apkPath.substringAfterLast('/')}"
+                viewModelScope.launch { workspace.refreshTree() }
             }
         )
     }

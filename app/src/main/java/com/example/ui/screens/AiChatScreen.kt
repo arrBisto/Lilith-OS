@@ -98,8 +98,11 @@ import java.util.Locale
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import java.io.File
 
@@ -127,7 +130,8 @@ fun AiChatScreen(
     onStopGeneration: () -> Unit,
     onRegenerateLast: () -> Unit,
     onExportMessage: (String) -> Unit,
-    onClearChat: () -> Unit
+    onClearChat: () -> Unit,
+    onInstallApk: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -557,6 +561,23 @@ fun AiChatScreen(
                                 localNotice = "Copied code block to clipboard."
                             }
                         )
+
+                        val apkPathMatch = remember(msg.content) {
+                            Regex("""APK_OK\s+path=([^\s"'<>|]+)""").find(msg.content)?.groupValues?.getOrNull(1)
+                                ?.trim('"', '\'', '`', ',', ';', ')', ']')
+                        }
+                        if (!apkPathMatch.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = { onInstallApk(apkPathMatch) },
+                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OledBlack),
+                                modifier = Modifier.fillMaxWidth().testTag("chat_install_apk_${msg.id}")
+                            ) {
+                                Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Install ${apkPathMatch.substringAfterLast('/')}")
+                            }
+                        }
 
                         // Per-message modern toolbar
                         Spacer(modifier = Modifier.height(8.dp))

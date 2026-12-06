@@ -426,8 +426,12 @@ fun VoiceModeScreen(
     isThermalThrottled: Boolean,
     onHomeClick: () -> Unit,
     onToggleMic: (Boolean) -> Unit,
-    onSubmitUtterance: (String) -> Unit
+    onSubmitUtterance: (String) -> Unit,
+    onPrewarmVoice: () -> Unit = {}
 ) {
+    LaunchedEffect(Unit) {
+        onPrewarmVoice()
+    }
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
     var hasMicPermission by remember {
@@ -557,6 +561,7 @@ fun VoiceModeScreen(
 
         Surface(
             onClick = {
+                onPrewarmVoice()
                 if (!hasMicPermission) {
                     micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 } else {

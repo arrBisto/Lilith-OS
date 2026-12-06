@@ -43,7 +43,8 @@ data class AiRequestContext(
     val activeProjectName: String = "",
     val workspaceRoot: String = "",
     val udsBridgeEnabled: Boolean = true,
-    val udsSocketName: String = "lilith_brain_uds"
+    val udsSocketName: String = "lilith_brain_uds",
+    val requestId: String? = null
 )
 
 interface AiRepository {
@@ -73,7 +74,7 @@ class HybridBrainAiRepository(
                 else -> context.swarmMode
             }
             val requestEnvelope = BrainInferRequestEnvelope(
-                requestId = "req_${System.nanoTime()}",
+                requestId = context.requestId?.ifBlank { null } ?: "req_${System.nanoTime()}",
                 prompt = context.prompt,
                 mode = context.mode,
                 reasoningMode = context.reasoningMode,
@@ -100,7 +101,7 @@ class HybridBrainAiRepository(
                     BrainGotchaPayload(it.id, it.title, it.errorSignature, it.mitigationRule)
                 },
                 attachments = context.attachments.map {
-                    val forwardedName = if (it.isImage && it.localPath.isNotBlank()) it.localPath else it.displayName
+                    val forwardedName = if (it.localPath.isNotBlank()) it.localPath else it.displayName
                     BrainAttachmentPayload(forwardedName, it.isImage, it.sizeBytes, it.textSnippet)
                 },
                 scratchpad = context.scratchpad

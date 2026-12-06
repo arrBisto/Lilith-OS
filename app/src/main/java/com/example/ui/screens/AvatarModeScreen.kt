@@ -117,7 +117,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import com.example.data.ai.TtsAudioFrameEvent
 import com.example.data.local.ModelConfigEntity
+import com.example.service.WavAudioQueuePlayer
 import com.example.ui.components.FilamentAvatarStage
 
 @Composable
@@ -133,6 +135,7 @@ fun AvatarModeScreen(
     latestReply: String?,
     latestSpeechTurn: AvatarSpeechTurn?,
     ttsClauses: List<TtsClauseEvent>,
+    ttsAudioFrames: List<TtsAudioFrameEvent> = emptyList(),
     soulPreset: String,
     witMode: String,
     screenOnEnabled: Boolean,
@@ -151,6 +154,7 @@ fun AvatarModeScreen(
     onSubmitVoiceUtterance: (String) -> Unit,
     onConsumeSpeechTurn: () -> Unit,
     onConsumeTtsClause: (Long) -> Unit,
+    onConsumeTtsAudioFrame: (Long) -> Unit = {},
     onBargeInCancel: () -> Unit,
     onTriggerLipSyncTest: () -> Unit
 ) {
@@ -189,6 +193,8 @@ fun AvatarModeScreen(
     val latestOnToggleOpen by rememberUpdatedState(onToggleOpenVoiceChat)
     val latestOnSetTtsSpeaking by rememberUpdatedState(onSetTtsSpeaking)
     val latestOnBargeInCancel by rememberUpdatedState(onBargeInCancel)
+    val latestOnPrewarmVoice by rememberUpdatedState(onPrewarmVoice)
+    var currentEmotionCue by remember { mutableStateOf("") }
     var avatarModelMenuExpanded by remember { mutableStateOf(false) }
     var aiModelMenuExpanded by remember { mutableStateOf(false) }
     var soulMenuExpanded by remember { mutableStateOf(false) }
@@ -204,6 +210,7 @@ fun AvatarModeScreen(
 
     val startRecognition: () -> Unit = remember(speechRecognizer) {
         {
+            latestOnPrewarmVoice()
             if (speechRecognizer == null) {
                 voiceStatusMessage = "On-device speech recognizer unavailable; use the keyboard toggle below to chat."
                 showTextFallback = true
@@ -238,6 +245,22 @@ fun AvatarModeScreen(
                 }
             }, "open_voice_restart", delayMs)
         }
+    }
+
+    val wavPlayer = remember(context) {
+        WavAudioQueuePlayer(
+            context = context,
+            onSpeakingChanged = { speaking -> latestOnSetTtsSpeaking(speaking) },
+            onEmotionCue = { emotionTag, stinger ->
+                currentEmotionCue = listOf(emotionTag, stinger).filter { it.isNotBlank() }.joinToString(" • ")
+            },
+            onQueueDrained = {
+                currentEmotionCue = ""
+                if (latestOpenVoiceChat && !latestBrainBusy && !latestPttHeld) {
+                    scheduleOpenVoiceRestart(280L)
+                }
+            }
+        )
     }
 
     // Initialize TextToSpeech with UtteranceProgressListener for Avatar Lip-Sync & Open Voice Chat loop
@@ -303,6 +326,7 @@ fun AvatarModeScreen(
                 override fun onBeginningOfSpeech() {
                     isMicListening = true
                     if (latestTtsSpeaking || latestBrainBusy) {
+                        wavPlayer.flushAndStop()
                         runCatching { tts.stop() }
                         latestOnSetTtsSpeaking(false)
                         latestOnBargeInCancel()
@@ -381,6 +405,7 @@ fun AvatarModeScreen(
 
         onDispose {
             mainHandler.removeCallbacksAndMessages(null)
+            wavPlayer.release()
             runCatching { speechRecognizer?.destroy() }
             runCatching {
                 tts.stop()
@@ -439,7 +464,20 @@ fun AvatarModeScreen(
         }
     }
 
-    // Trigger clause-by-clause TTS prosody playback from TTS_CLAUSE_READY heartbeats
+    // Enqueue incoming Brain TTS_AUDIO_FRAME WAV chunks sequentially
+    LaunchedEffect(ttsAudioFrames, ttsEnabled) {
+        if (ttsAudioFrames.isEmpty()) return@LaunchedEffect
+        ttsAudioFrames.forEach { frame ->
+            if (ttsEnabled) {
+                runCatching { speechRecognizer?.cancel() }
+                isMicListening = false
+                wavPlayer.enqueue(frame)
+            }
+            onConsumeTtsAudioFrame(frame.id)
+        }
+    }
+
+    // Trigger clause-by-clause TTS prosody playback from TTS_CLAUSE_READY / streamed TOKEN_DELTA clauses
     LaunchedEffect(ttsClauses, isTtsReady, ttsEnabled) {
         if (ttsClauses.isEmpty()) return@LaunchedEffect
         ttsClauses.forEach { clause ->
@@ -820,7 +858,7 @@ fun AvatarModeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stateStatusLabel,
+                    text = if (currentEmotionCue.isNotBlank()) "$stateStatusLabel • $currentEmotionCue" else stateStatusLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isTtsSpeaking) CyberCyan else accent,
                     fontWeight = FontWeight.Bold
@@ -989,6 +1027,7 @@ fun AvatarModeScreen(
             OutlinedButton(
                 onClick = {
                     if (isTtsSpeaking || isBrainBusy) {
+                        wavPlayer.flushAndStop()
                         tts.stop()
                         onSetTtsSpeaking(false)
                         onBargeInCancel()
@@ -997,6 +1036,7 @@ fun AvatarModeScreen(
                         }
                     } else {
                         ttsEnabled = !ttsEnabled
+                        if (!ttsEnabled) wavPlayer.flushAndStop()
                     }
                 },
                 border = BorderStroke(1.dp, if (isTtsSpeaking || isBrainBusy) CyberDanger else accent.copy(alpha = 0.65f)),
@@ -1059,8 +1099,9 @@ fun AvatarModeScreen(
                                     showTextFallback = true
                                     return@detectTapGestures
                                 }
-                                // Barge-in: stop Lilith TTS + send CANCEL_TASK if generating/speaking
+                                // Barge-in: flush WAV queue + stop TTS + send VOICE_BARGE_IN if speaking/busy
                                 if (latestTtsSpeaking || latestBrainBusy) {
+                                    wavPlayer.flushAndStop()
                                     tts.stop()
                                     onSetTtsSpeaking(false)
                                     latestOnBargeInCancel()

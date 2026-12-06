@@ -78,6 +78,12 @@ data class BrainSimpleOutbound(
 )
 
 @JsonClass(generateAdapter = true)
+data class BrainListSkillsOutbound(
+    val type: String = "LIST_SKILLS",
+    val filter: String? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class BrainActionResponseOutbound(
     val type: String = "ACTION_RESPONSE",
     val requestId: String,
@@ -131,6 +137,40 @@ data class TtsClauseEvent(
     val text: String
 )
 
+data class TtsAudioFrameEvent(
+    val id: Long = System.nanoTime(),
+    val requestId: String,
+    val wavPath: String,
+    val sampleRate: Int = 24000,
+    val prePauseMs: Long = 0L,
+    val pitchScale: Float = 1.0f,
+    val timeRatio: Float = 1.0f,
+    val stinger: String = "",
+    val emotionTag: String = "",
+    val text: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoteSkillEntry(
+    val name: String = "",
+    val triggerCommand: String = "",
+    val category: String = "",
+    val installed: Boolean = false,
+    val description: String = "",
+    val scriptCount: Int = 0
+)
+
+data class SkillsCatalogState(
+    val repo: String = "",
+    val installDir: String = "",
+    val installedCount: Int = 0,
+    val totalCount: Int = 0,
+    val skills: List<RemoteSkillEntry> = emptyList(),
+    val lastSyncedMs: Long = 0L,
+    val isLoading: Boolean = false,
+    val error: String? = null
+)
+
 @JsonClass(generateAdapter = true)
 data class BrainInboundEvent(
     val type: String = "",
@@ -161,7 +201,22 @@ data class BrainInboundEvent(
     val width: Int? = null,
     val height: Int? = null,
     val prompt: String? = null,
-    // WORKSPACE_WRITE fields
+    // WORKSPACE_WRITE & APK fields
     val path: String? = null,
-    val content: String? = null
+    val content: String? = null,
+    val apkPath: String? = null,
+    // TTS_AUDIO_FRAME fields
+    val wavPath: String? = null,
+    val sampleRate: Int? = null,
+    val prePauseMs: Long? = null,
+    val pitchScale: Float? = null,
+    val timeRatio: Float? = null,
+    val stinger: String? = null,
+    val emotionTag: String? = null,
+    // SKILLS_CATALOG fields
+    val repo: String? = null,
+    val installDir: String? = null,
+    val installedCount: Int? = null,
+    val totalCount: Int? = null,
+    val skills: List<RemoteSkillEntry>? = null
 )

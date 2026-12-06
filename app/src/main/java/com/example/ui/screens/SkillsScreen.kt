@@ -23,8 +23,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -40,6 +44,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,32 +55,43 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.ai.RemoteSkillEntry
+import com.example.data.ai.SkillsCatalogState
 import com.example.data.local.SkillEntity
 import com.example.ui.components.LilithTopBar
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberSurfaceCard
 import com.example.ui.theme.CyberSurfaceElevated
+import com.example.ui.theme.CyberWarning
 import com.example.ui.theme.OledBlack
 
 @Composable
 fun SkillsScreen(
     skills: List<SkillEntity>,
+    skillsCatalog: SkillsCatalogState = SkillsCatalogState(),
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
     onHomeClick: () -> Unit,
     onToggleSkill: (SkillEntity, Boolean) -> Unit,
     onSetAllEnabled: (Boolean) -> Unit,
-    onAddSkill: (String, String, String, String) -> Unit
+    onAddSkill: (String, String, String, String) -> Unit,
+    onRefreshRemoteCatalog: (String?) -> Unit = {},
+    onRunRemoteSkill: (RemoteSkillEntry) -> Unit = {}
 ) {
     val accent = MaterialTheme.colorScheme.primary
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
+    var remoteFilterBlenderOnly by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
 
     var newName by remember { mutableStateOf("") }
     var newCategory by remember { mutableStateOf("Custom") }
     var newTrigger by remember { mutableStateOf("/skill") }
     var newDesc by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        onRefreshRemoteCatalog(null)
+    }
 
     val categories = remember(skills) {
         listOf("All") + skills.map { it.category }.distinct()
@@ -94,6 +110,20 @@ fun SkillsScreen(
         }
     }
 
+    val filteredRemoteSkills = remember(skillsCatalog.skills, searchQuery, remoteFilterBlenderOnly) {
+        val q = searchQuery.trim().lowercase()
+        skillsCatalog.skills.filter { remote ->
+            val matchesBlender = !remoteFilterBlenderOnly ||
+                remote.category.contains("blender", ignoreCase = true) ||
+                remote.name.contains("blender", ignoreCase = true)
+            val matchesQuery = q.isEmpty() ||
+                remote.name.lowercase().contains(q) ||
+                remote.description.lowercase().contains(q) ||
+                remote.triggerCommand.lowercase().contains(q)
+            matchesBlender && matchesQuery
+        }
+    }
+
     val enabledCount = skills.count { it.isEnabled }
     val activeRatio = if (skills.isEmpty()) 0f else enabledCount.toFloat() / skills.size.toFloat()
 
@@ -105,11 +135,21 @@ fun SkillsScreen(
     ) {
         LilithTopBar(
             title = "Agent Skills",
-            subtitle = "$enabledCount / ${skills.size} SKILLS ENABLED",
+            subtitle = "$enabledCount / ${skills.size} LOCAL • ${skillsCatalog.installedCount}/${skillsCatalog.totalCount} PROOT SKILLS",
             isBrainBusy = isBrainBusy,
             isThermalThrottled = isThermalThrottled,
             onHomeClick = onHomeClick,
             trailingContent = {
+                IconButton(
+                    onClick = { onRefreshRemoteCatalog(if (remoteFilterBlenderOnly) "blender" else null) },
+                    modifier = Modifier.testTag("refresh_remote_skills_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Query LIST_SKILLS from Brain",
+                        tint = CyberCyan
+                    )
+                }
                 IconButton(
                     onClick = { showAddDialog = true },
                     modifier = Modifier.testTag("add_skill_button")
@@ -157,7 +197,7 @@ fun SkillsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Toggle sliders to grant or revoke AI capabilities",
+                                text = "Normal turns send only triggered/active skills (zero extra RAM/token bloat)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -245,6 +285,20 @@ fun SkillsScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            FilterChip(
+                selected = remoteFilterBlenderOnly,
+                onClick = {
+                    val next = !remoteFilterBlenderOnly
+                    remoteFilterBlenderOnly = next
+                    onRefreshRemoteCatalog(if (next) "blender" else null)
+                },
+                label = { Text("Blender Filter", style = MaterialTheme.typography.labelSmall) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = CyberCyan.copy(alpha = 0.2f),
+                    selectedLabelColor = CyberCyan
+                ),
+                modifier = Modifier.testTag("filter_blender_remote_skills_chip")
+            )
             categories.forEach { cat ->
                 val selected = selectedCategory == cat
                 FilterChip(
@@ -259,7 +313,7 @@ fun SkillsScreen(
             }
         }
 
-        // Skills List with On/Off Sliders
+        // Skills List (Dynamic Brain SKILLS_CATALOG + Local Harness Skills)
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -267,16 +321,140 @@ fun SkillsScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Dynamic C++ Brain SKILLS_CATALOG Card
+            item {
+                Surface(
+                    color = CyberSurfaceCard,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("brain_remote_skills_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "PROOT / BRAIN SKILLS (SKILLS_CATALOG)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = CyberCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        skillsCatalog.isLoading -> "Querying UDS LIST_SKILLS..."
+                                        skillsCatalog.totalCount > 0 ->
+                                            "${skillsCatalog.installedCount}/${skillsCatalog.totalCount} installed • ${skillsCatalog.installDir.ifBlank { skillsCatalog.repo }}"
+                                        !skillsCatalog.error.isNullOrBlank() ->
+                                            "Brain UDS offline — start C++ Brain to query installed Proot skills"
+                                        else -> "Tap Refresh to query LIST_SKILLS dynamically"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = { onRefreshRemoteCatalog(if (remoteFilterBlenderOnly) "blender" else null) }) {
+                                Text("Sync", color = CyberCyan)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filteredRemoteSkills.isNotEmpty()) {
+                items(filteredRemoteSkills, key = { "remote_${it.name}_${it.triggerCommand}" }) { remote ->
+                    val statusColor = if (remote.installed) accent else CyberWarning
+                    Surface(
+                        color = CyberSurfaceCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = remote.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = statusColor.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f))
+                                    ) {
+                                        Text(
+                                            text = if (remote.installed) "INSTALLED" else "AVAILABLE (RUN SETUP WIZARD)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = statusColor,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (remote.triggerCommand.isNotBlank()) {
+                                        Text(
+                                            text = remote.triggerCommand,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CyberCyan
+                                        )
+                                    }
+                                    Text(
+                                        text = "${remote.scriptCount} scripts",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (remote.description.isNotBlank()) {
+                                    Text(
+                                        text = remote.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { onRunRemoteSkill(remote) },
+                                colors = ButtonDefaults.buttonColors(containerColor = CyberCyan, contentColor = OledBlack),
+                                modifier = Modifier.testTag("run_remote_skill_${remote.name}")
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Trigger skill", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Run", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+
             if (filteredSkills.isEmpty()) {
                 item {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 32.dp),
+                            .padding(vertical = 24.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No matching skills found.",
+                            text = "No matching local skills found.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

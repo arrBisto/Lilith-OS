@@ -160,7 +160,8 @@ class MainActivity : ComponentActivity() {
                                             onStopGeneration = vm::stopGeneration,
                                             onRegenerateLast = vm::regenerateLastResponse,
                                             onExportMessage = vm::exportMessageToWorkspace,
-                                            onClearChat = vm::clearChatHistory
+                                            onClearChat = vm::clearChatHistory,
+                                            onInstallApk = vm::installCompiledApk
                                         )
                                     }
 
@@ -199,7 +200,8 @@ class MainActivity : ComponentActivity() {
                                             isThermalThrottled = telemetry.isThermalThrottled,
                                             onHomeClick = vm::navigateToDashboard,
                                             onToggleMic = vm::toggleVoiceListening,
-                                            onSubmitUtterance = vm::submitVoiceUtterance
+                                            onSubmitUtterance = vm::submitVoiceUtterance,
+                                            onPrewarmVoice = vm::prewarmVoice
                                         )
                                     }
 
@@ -215,6 +217,7 @@ class MainActivity : ComponentActivity() {
                                         val messages by vm.chatMessages.collectAsStateWithLifecycle()
                                         val latestSpeechTurn by vm.avatarSpeechTurn.collectAsStateWithLifecycle()
                                         val ttsClauses by vm.ttsClauseQueue.collectAsStateWithLifecycle()
+                                        val ttsAudioFrames by vm.ttsAudioFrameQueue.collectAsStateWithLifecycle()
                                         AvatarModeScreen(
                                             avatarFileName = avatarUri,
                                             availableAvatarPaths = availableAvatars,
@@ -227,6 +230,7 @@ class MainActivity : ComponentActivity() {
                                             latestReply = messages.lastOrNull { it.role == "assistant" }?.content,
                                             latestSpeechTurn = latestSpeechTurn,
                                             ttsClauses = ttsClauses,
+                                            ttsAudioFrames = ttsAudioFrames,
                                             soulPreset = settings.soulPreset,
                                             witMode = settings.witMode,
                                             screenOnEnabled = settings.screenOnVoiceAvatar,
@@ -245,7 +249,8 @@ class MainActivity : ComponentActivity() {
                                             onSubmitVoiceUtterance = vm::submitAvatarVoiceUtterance,
                                             onConsumeSpeechTurn = vm::consumeAvatarSpeechTurn,
                                             onConsumeTtsClause = vm::consumeTtsClause,
-                                            onBargeInCancel = vm::bargeInCancelAvatar,
+                                            onConsumeTtsAudioFrame = vm::consumeTtsAudioFrame,
+                                            onBargeInCancel = { vm.bargeInCancelAvatar(false) },
                                             onTriggerLipSyncTest = vm::triggerAvatarLipSyncTest
                                         )
                                     }
@@ -321,14 +326,18 @@ class MainActivity : ComponentActivity() {
 
                                     HarnessTab.SKILLS -> {
                                         val skills by vm.skills.collectAsStateWithLifecycle()
+                                        val skillsCatalog by vm.skillsCatalog.collectAsStateWithLifecycle()
                                         SkillsScreen(
                                             skills = skills,
+                                            skillsCatalog = skillsCatalog,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
                                             onHomeClick = vm::navigateToDashboard,
                                             onToggleSkill = vm::toggleSkill,
                                             onSetAllEnabled = vm::setAllSkillsEnabled,
-                                            onAddSkill = vm::addCustomSkill
+                                            onAddSkill = vm::addCustomSkill,
+                                            onRefreshRemoteCatalog = vm::refreshRemoteSkillsCatalog,
+                                            onRunRemoteSkill = vm::runRemoteSkill
                                         )
                                     }
 
@@ -386,14 +395,25 @@ class MainActivity : ComponentActivity() {
 
                                     HarnessTab.DYNAMIC_TABS -> {
                                         val dynamicTabs by vm.dynamicTabs.collectAsStateWithLifecycle()
+                                        val activeProject by vm.activeProject.collectAsStateWithLifecycle()
+                                        val skillsCatalog by vm.skillsCatalog.collectAsStateWithLifecycle()
+                                        val lastCompiledApkPath by vm.lastCompiledApkPath.collectAsStateWithLifecycle()
+                                        val streamingReply by vm.streamingReply.collectAsStateWithLifecycle()
                                         DynamicTabsScreen(
                                             tabs = dynamicTabs,
+                                            activeWorkspaceRoot = activeProject.rootPath,
+                                            remoteSkills = skillsCatalog.skills,
+                                            lastCompiledApkPath = lastCompiledApkPath,
+                                            streamingReply = streamingReply,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
                                             onHomeClick = vm::navigateToDashboard,
                                             onSaveDynamicTab = vm::saveDynamicTab,
                                             onGenerateSchema = vm::generateSchemaForTab,
-                                            onDeleteDynamicTab = vm::deleteDynamicTab
+                                            onDeleteDynamicTab = vm::deleteDynamicTab,
+                                            onResolveSafUriToLocalPath = { uri -> vm.resolveSafUriToLocalPath(uri, enforceImageCap = false) },
+                                            onDispatchTabAction = vm::dispatchDynamicTabAction,
+                                            onInstallApk = vm::installCompiledApk
                                         )
                                     }
 
@@ -447,7 +467,8 @@ class MainActivity : ComponentActivity() {
                                             onMapFolder = vm::mapFolderUri,
                                             onSetKeepAwake = vm::setKeepAwake,
                                             onSetKeepAwakeTask = vm::setKeepAwakeTask,
-                                            onSetScreenOn = vm::setScreenOnVoiceAvatar
+                                            onSetScreenOn = vm::setScreenOnVoiceAvatar,
+                                            onLaunchBrainDaemon = vm::launchLocalBrainDaemon
                                         )
                                     }
                                 }

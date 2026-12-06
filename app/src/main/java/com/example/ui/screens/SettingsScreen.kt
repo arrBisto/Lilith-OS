@@ -162,7 +162,8 @@ fun SettingsScreen(
     onMapFolder: (String, android.net.Uri?) -> Unit,
     onSetKeepAwake: (Boolean) -> Unit,
     onSetKeepAwakeTask: (String, Boolean) -> Unit,
-    onSetScreenOn: (Boolean) -> Unit
+    onSetScreenOn: (Boolean) -> Unit,
+    onLaunchBrainDaemon: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
@@ -515,6 +516,13 @@ fun SettingsScreen(
                                     Text("Ping Brain UDS")
                                 }
                             }
+                            OutlinedButton(
+                                onClick = onLaunchBrainDaemon,
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                                modifier = Modifier.fillMaxWidth().testTag("launch_brain_daemon_button")
+                            ) {
+                                Text("Launch Local Brain (argv[1] = filesDir)", color = accent)
+                            }
 
                             Text("Swarm Mode", style = MaterialTheme.typography.labelSmall, color = accent)
                             Row(
@@ -583,7 +591,10 @@ fun SettingsScreen(
                                 "GROQ_API_KEY",
                                 "OPENROUTER_API_KEY",
                                 "DEEPSEEK_API_KEY",
-                                "GITHUB_PAT"
+                                "GITHUB_PAT",
+                                "LILITH_KEYSTORE",
+                                "LILITH_KEYSTORE_PASS",
+                                "LILITH_KEYSTORE_ALIAS"
                             )
                             Text("Brain Provider Aliases (tap to fill)", style = MaterialTheme.typography.labelSmall, color = accent)
                             Row(

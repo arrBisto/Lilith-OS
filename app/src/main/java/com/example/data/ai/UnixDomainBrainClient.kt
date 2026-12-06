@@ -33,7 +33,10 @@ data class BrainHarnessHooks(
     val onActionRequest: suspend (request: BrainActionRequest) -> BrainActionResponseOutbound,
     val onImageGenerated: (image: BrainGeneratedImageEvent) -> Unit,
     val onWorkspaceWrite: (relativePath: String, content: String) -> Unit = { _, _ -> },
-    val onTtsClauseReady: (TtsClauseEvent) -> Unit = {}
+    val onTtsClauseReady: (TtsClauseEvent) -> Unit = {},
+    val onTtsAudioFrame: (TtsAudioFrameEvent) -> Unit = {},
+    val onSkillsCatalog: (SkillsCatalogState) -> Unit = {},
+    val onApkCompiled: (apkPath: String) -> Unit = {}
 )
 
 /**
@@ -47,6 +50,7 @@ class UnixDomainBrainClient(private val context: Context) {
 
     private val inferAdapter = moshi.adapter(BrainInferRequestEnvelope::class.java)
     private val simpleAdapter = moshi.adapter(BrainSimpleOutbound::class.java)
+    private val listSkillsAdapter = moshi.adapter(BrainListSkillsOutbound::class.java)
     private val actionRespAdapter = moshi.adapter(BrainActionResponseOutbound::class.java)
     private val voicePrewarmAdapter = moshi.adapter(BrainVoicePrewarmOutbound::class.java)
     private val harnessActivityAdapter = moshi.adapter(BrainHarnessActivityOutbound::class.java)
@@ -183,12 +187,18 @@ class UnixDomainBrainClient(private val context: Context) {
                         parseTtsClauseHeartbeat(detail)?.let { clause ->
                             hooks.onTtsClauseReady(clause)
                         }
+                        parseApkOkPath(detail)?.let { apk ->
+                            hooks.onApkCompiled(apk)
+                        }
                         hooks.onTaskSignal("TASK_HEARTBEAT", detail)
                     }
 
                     "TOKEN_DELTA" -> {
                         val delta = event.delta.orEmpty()
                         if (delta.isNotEmpty()) {
+                            parseApkOkPath(delta)?.let { apk ->
+                                hooks.onApkCompiled(apk)
+                            }
                             accumulated.append(delta)
                             emit(accumulated.toString())
                         }
@@ -293,13 +303,62 @@ class UnixDomainBrainClient(private val context: Context) {
                         hooks.onWorkspaceWrite("", "")
                     }
 
+                    "TTS_AUDIO_FRAME" -> {
+                        val wav = event.wavPath.orEmpty().trim()
+                        if (wav.isNotBlank() && !wav.contains("..")) {
+                            hooks.onTtsAudioFrame(
+                                TtsAudioFrameEvent(
+                                    requestId = event.requestId?.ifBlank { null } ?: envelope.requestId,
+                                    wavPath = wav,
+                                    sampleRate = event.sampleRate ?: 24000,
+                                    prePauseMs = (event.prePauseMs ?: 0L).coerceIn(0L, 4000L),
+                                    pitchScale = (event.pitchScale ?: 1.0f).coerceIn(0.5f, 2.0f),
+                                    timeRatio = (event.timeRatio ?: 1.0f).coerceIn(0.5f, 2.0f),
+                                    stinger = event.stinger.orEmpty(),
+                                    emotionTag = event.emotionTag.orEmpty(),
+                                    text = event.text.orEmpty()
+                                )
+                            )
+                        }
+                    }
+
+                    "SKILLS_CATALOG" -> {
+                        val list = event.skills.orEmpty()
+                        hooks.onSkillsCatalog(
+                            SkillsCatalogState(
+                                repo = event.repo.orEmpty(),
+                                installDir = event.installDir.orEmpty(),
+                                installedCount = event.installedCount ?: list.count { it.installed },
+                                totalCount = event.totalCount ?: list.size,
+                                skills = list,
+                                lastSyncedMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+
+                    "APK_OK" -> {
+                        val apk = event.apkPath?.ifBlank { null }
+                            ?: event.path?.ifBlank { null }
+                            ?: parseApkOkPath(event.detail.orEmpty())
+                        if (!apk.isNullOrBlank() && !apk.contains("..")) {
+                            hooks.onApkCompiled(apk)
+                        }
+                    }
+
                     "TASK_COMPLETED" -> {
+                        val detail = event.detail ?: "Completed"
+                        parseApkOkPath(detail)?.let { apk ->
+                            hooks.onApkCompiled(apk)
+                        }
+                        event.apkPath?.takeIf { it.isNotBlank() && !it.contains("..") }?.let {
+                            hooks.onApkCompiled(it)
+                        }
                         _connectionState.value = _connectionState.value.copy(
                             status = BrainLinkStatus.CONNECTED,
                             lastHeartbeatMs = System.currentTimeMillis(),
                             lastSignal = "TASK_COMPLETED"
                         )
-                        hooks.onTaskSignal("TASK_COMPLETED", event.detail ?: "Completed")
+                        hooks.onTaskSignal("TASK_COMPLETED", detail)
                         break
                     }
 
@@ -341,9 +400,51 @@ class UnixDomainBrainClient(private val context: Context) {
         )
     }
 
+    private fun parseApkOkPath(text: String): String? {
+        if (!text.contains("APK_OK")) return null
+        val raw = APK_OK_REGEX.find(text)?.groupValues?.getOrNull(1)?.trim()
+            ?.trim('"', '\'', '`', ',', ';', ')', ']')
+            ?: return null
+        if (raw.contains("..") || !raw.endsWith(".apk", ignoreCase = true)) return null
+        return raw
+    }
+
     companion object {
         private val TTS_CLAUSE_REGEX = Regex("""^TTS_CLAUSE_READY\[([^\]]*)]:\s*(.+)$""")
+        private val APK_OK_REGEX = Regex("""APK_OK\s+path=([^\s"'<>|]+)""")
     }
+
+    suspend fun listSkills(socketName: String, filter: String? = null): Result<SkillsCatalogState> =
+        withContext(Dispatchers.IO) {
+            val cleanName = socketName.trim().ifBlank { "lilith_brain_uds" }
+            runCatching {
+                openSocket(cleanName, timeoutMs = 1500).use { sock ->
+                    val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+                    val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
+                    writer.write(listSkillsAdapter.toJson(BrainListSkillsOutbound(filter = filter?.ifBlank { null })))
+                    writer.newLine()
+                    writer.flush()
+
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isBlank()) continue
+                        val event = runCatching { inboundAdapter.fromJson(line) }.getOrNull() ?: continue
+                        if (event.type == "SKILLS_CATALOG") {
+                            val list = event.skills.orEmpty()
+                            return@runCatching SkillsCatalogState(
+                                repo = event.repo.orEmpty(),
+                                installDir = event.installDir.orEmpty(),
+                                installedCount = event.installedCount ?: list.count { it.installed },
+                                totalCount = event.totalCount ?: list.size,
+                                skills = list,
+                                lastSyncedMs = System.currentTimeMillis()
+                            )
+                        }
+                    }
+                    error("C++ Brain closed connection before returning SKILLS_CATALOG")
+                }
+            }
+        }
 
     suspend fun sendVoicePrewarm(
         socketName: String,
@@ -375,6 +476,33 @@ class UnixDomainBrainClient(private val context: Context) {
         sendOneWayEvent(socketName, payload)
     }
 
+    /**
+     * Launches the native lilith_brain binary passing context.filesDir.absolutePath as argv[1]
+     * so SQLite DBs, soul_lmdb/, kv_cache/, tts_cache/, and checkpoints/ anchor to app_files_dir.
+     */
+    fun launchBrainDaemon(binaryPath: String? = null): Result<Process> {
+        return runCatching {
+            val dataDir = context.filesDir.absolutePath
+            val candidatePaths = listOfNotNull(
+                binaryPath?.takeIf { it.isNotBlank() },
+                File(context.applicationInfo.nativeLibraryDir, "liblilith_brain.so").absolutePath,
+                File(context.filesDir, "bin/lilith_brain").absolutePath,
+                File(context.filesDir, "lilith_brain").absolutePath
+            )
+            val resolvedBinary = candidatePaths.firstOrNull { path ->
+                val f = File(path)
+                !path.contains("..") && f.exists() && f.canExecute()
+            } ?: error("lilith_brain binary not found in nativeLibraryDir or app_files_dir/bin")
+
+            ProcessBuilder(resolvedBinary, dataDir)
+                .directory(context.filesDir)
+                .apply {
+                    environment()["LILITH_DATA_DIR"] = dataDir
+                }
+                .start()
+        }
+    }
+
     private fun sendOneWayEvent(socketName: String, jsonLine: String): Boolean {
         val cleanName = socketName.trim().ifBlank { "lilith_brain_uds" }
         return runCatching {
@@ -386,6 +514,32 @@ class UnixDomainBrainClient(private val context: Context) {
             }
             true
         }.getOrDefault(false)
+    }
+
+    fun sendVoiceBargeIn(socketName: String, requestId: String? = activeRequestId) {
+        val payload = simpleAdapter.toJson(
+            BrainSimpleOutbound(
+                type = "VOICE_BARGE_IN",
+                requestId = requestId?.ifBlank { null }
+            )
+        )
+        val sock = activeSocket
+        if (sock != null) {
+            runCatching {
+                val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+                writer.write(payload)
+                writer.newLine()
+                writer.flush()
+            }
+            runCatching { sock.close() }
+        } else {
+            sendOneWayEvent(socketName, payload)
+        }
+        _connectionState.value = _connectionState.value.copy(
+            status = BrainLinkStatus.STANDBY,
+            transport = "UDS (@$socketName)",
+            lastSignal = "VOICE_BARGE_IN"
+        )
     }
 
     fun cancelActiveTask(socketName: String, requestId: String? = null) {
