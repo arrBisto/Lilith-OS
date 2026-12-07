@@ -55,6 +55,8 @@ data class BrainInferRequestEnvelope(
     val harnessTab: String = "agent_chat",
     val soulPreset: String = "velvet-vixen",
     val witMode: String = "Dark Humor",
+    val lilithNsfw: Boolean = false,
+    val unrestrictedMode: Boolean = false,
     val activeProjectName: String = "",
     val workspaceRoot: String = "",
     val loopBreakerMaxAttempts: Int = 3,

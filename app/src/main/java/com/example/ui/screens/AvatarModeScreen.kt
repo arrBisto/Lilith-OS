@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.ViewInAr
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -135,6 +136,7 @@ fun AvatarModeScreen(
     ttsAudioFrames: List<TtsAudioFrameEvent> = emptyList(),
     soulPreset: String,
     witMode: String,
+    lilithNsfwEnabled: Boolean = false,
     screenOnEnabled: Boolean,
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
@@ -146,6 +148,7 @@ fun AvatarModeScreen(
     onPrewarmVoice: () -> Unit,
     onSelectSoulPreset: (String) -> Unit,
     onSelectWitMode: (String) -> Unit,
+    onToggleLilithNsfw: (Boolean) -> Unit = {},
     onToggleOpenVoiceChat: (Boolean) -> Unit,
     onSetTtsSpeaking: (Boolean) -> Unit,
     onSubmitVoiceUtterance: (String) -> Unit,
@@ -569,6 +572,7 @@ fun AvatarModeScreen(
                     isLipSyncing = isLipSyncing,
                     micRmsLevel = micRmsLevel,
                     accent = accent,
+                    emotionTag = currentEmotionCue,
                     zoomResetSignal = zoomResetSignal,
                     onZoomScaleChanged = { zoomScale = it }
                 )
@@ -900,9 +904,13 @@ fun AvatarModeScreen(
                                     color = accent
                                 )
                                 Text(
-                                    text = "AVATAR UNRESTRICTED • PINCH STAGE TO ZOOM",
+                                    text = if (lilithNsfwEnabled) {
+                                        "LILITH NSFW • ALL 40 EMOTIONS & PERSONALITIES"
+                                    } else {
+                                        "AVATAR UNRESTRICTED • PINCH STAGE TO ZOOM"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = CyberCyan
+                                    color = if (lilithNsfwEnabled) CyberDanger else CyberCyan
                                 )
                             }
                             IconButton(
@@ -1264,6 +1272,65 @@ fun AvatarModeScreen(
                             }
                         }
 
+                        // Dedicated Lilith NSFW Unrestricted Toggle under Soul & Wit
+                        Surface(
+                            onClick = { onToggleLilithNsfw(!lilithNsfwEnabled) },
+                            color = if (lilithNsfwEnabled) CyberDanger.copy(alpha = 0.16f) else CyberSurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                width = if (lilithNsfwEnabled) 1.5.dp else 1.dp,
+                                color = if (lilithNsfwEnabled) CyberDanger else CyberDanger.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("avatar_lilith_nsfw_option")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Whatshot,
+                                        contentDescription = "Lilith NSFW Unrestricted Mode",
+                                        tint = if (lilithNsfwEnabled) CyberDanger else CyberDanger.copy(alpha = 0.78f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = "Lilith NSFW",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (lilithNsfwEnabled) CyberDanger else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (lilithNsfwEnabled) {
+                                                "UNRESTRICTED ACTIVE • Full human-like access to all 40 emotions & personalities"
+                                            } else {
+                                                "Fully unrestricted • Unlock all emotions, personalities & uncensored banter"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (lilithNsfwEnabled) CyberDanger.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = lilithNsfwEnabled,
+                                    onCheckedChange = onToggleLilithNsfw,
+                                    modifier = Modifier.testTag("avatar_lilith_nsfw_switch")
+                                )
+                            }
+                        }
+
                         HorizontalDivider(color = accent.copy(alpha = 0.2f))
 
                         // 3. Voice, TTS, Keyboard Input & Captions
@@ -1447,7 +1514,7 @@ fun AvatarModeScreen(
 
 private fun CrispHighlight(accent: Color): Color = accent.copy(alpha = 1f)
 
-private fun cleanTextForTts(raw: String): String {
+internal fun cleanTextForTts(raw: String): String {
     return raw
         .replace(Regex("```[\\s\\S]*?```"), " Code block omitted. ")
         .replace(Regex("[#*_`>]"), " ")

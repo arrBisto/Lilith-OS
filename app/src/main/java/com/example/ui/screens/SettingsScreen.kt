@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Build
@@ -54,7 +55,6 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Rule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -163,7 +163,8 @@ fun SettingsScreen(
     onSetKeepAwake: (Boolean) -> Unit,
     onSetKeepAwakeTask: (String, Boolean) -> Unit,
     onSetScreenOn: (Boolean) -> Unit,
-    onLaunchBrainDaemon: () -> Unit = {}
+    onLaunchBrainDaemon: () -> Unit = {},
+    onSetAutoLaunchBrain: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
@@ -178,7 +179,7 @@ fun SettingsScreen(
     val sections = listOf(
         "General" to Icons.Rounded.Tune,
         "UI & Themes" to Icons.Rounded.ColorLens,
-        "Directives & Rules" to Icons.Rounded.Rule,
+        "Directives & Rules" to Icons.AutoMirrored.Rounded.Rule,
         "GitHub & CI/CD" to Icons.Rounded.Build,
         "AI & Brain" to Icons.Rounded.Psychology,
         "Vault & Security" to Icons.Rounded.Key,
@@ -523,6 +524,12 @@ fun SettingsScreen(
                             ) {
                                 Text("Launch Local Brain (argv[1] = filesDir)", color = accent)
                             }
+                            SettingSwitchRow(
+                                "Auto-Start & Ping C++ Brain",
+                                settings.autoLaunchBrainOnStartup,
+                                accent,
+                                onSetAutoLaunchBrain
+                            )
 
                             Text("Swarm Mode", style = MaterialTheme.typography.labelSmall, color = accent)
                             Row(

@@ -98,6 +98,23 @@ private data class LoadedAvatarAsset(
     val baseDir: File?
 )
 
+private data class MorphChannel(
+    val instance: Int,
+    val count: Int,
+    val aaIdx: Int,
+    val ihIdx: Int,
+    val ohIdx: Int,
+    val eeIdx: Int,
+    val blinkIdx: Int,
+    val blinkLeftIdx: Int,
+    val blinkRightIdx: Int,
+    val joyIdx: Int,
+    val angryIdx: Int,
+    val sorrowIdx: Int,
+    val surpriseIdx: Int,
+    val buffer: FloatArray
+)
+
 /**
  * Renders a real Android Filament 3D PBR stage when a valid .glb / .vrm / .gltf mesh
  * is available and GLES 3.0 initializes, with automatic fallback to the Compose Cyber Hologram Rig.
@@ -112,6 +129,7 @@ fun FilamentAvatarStage(
     isLipSyncing: Boolean,
     micRmsLevel: Float,
     accent: Color,
+    emotionTag: String = "",
     zoomResetSignal: Int = 0,
     onZoomScaleChanged: (Float) -> Unit = {},
     modifier: Modifier = Modifier
@@ -163,6 +181,7 @@ fun FilamentAvatarStage(
                 asset = loadedAsset!!,
                 isSpeakingOrSyncing = isTtsSpeaking || isLipSyncing,
                 isMicListening = isMicListening,
+                emotionTag = emotionTag,
                 zoomScale = zoomScale,
                 zoomResetSignal = zoomResetSignal,
                 onZoomScaleChange = { nextZoom ->
@@ -220,18 +239,22 @@ private fun FilamentGlbSurface(
     asset: LoadedAvatarAsset,
     isSpeakingOrSyncing: Boolean,
     isMicListening: Boolean,
+    emotionTag: String,
     zoomScale: Float,
     zoomResetSignal: Int,
     onZoomScaleChange: (Float) -> Unit,
     onFailure: () -> Unit
 ) {
     var viewerHolder by remember { mutableStateOf<ModelViewer?>(null) }
+    var morphChannels by remember { mutableStateOf<List<MorphChannel>>(emptyList()) }
 
     val choreographer = remember { Choreographer.getInstance() }
     val startTimeNanos = remember { System.nanoTime() }
 
     val speakingState by rememberUpdatedState(isSpeakingOrSyncing)
     val listeningState by rememberUpdatedState(isMicListening)
+    val latestEmotionTag by rememberUpdatedState(emotionTag)
+    val latestMorphChannels by rememberUpdatedState(morphChannels)
     val latestZoomScale by rememberUpdatedState(zoomScale)
     val latestOnZoomScaleChange by rememberUpdatedState(onZoomScaleChange)
 
@@ -248,6 +271,16 @@ private fun FilamentGlbSurface(
                             anim.applyAnimation(0, elapsedSec * speed)
                             anim.updateBoneMatrices()
                         }
+                    }
+                    val channels = latestMorphChannels
+                    if (channels.isNotEmpty()) {
+                        applyFacialMorphFrame(
+                            mv = mv,
+                            channels = channels,
+                            elapsedSec = elapsedSec,
+                            speaking = speakingState,
+                            emotionTag = latestEmotionTag
+                        )
                     }
                     mv.render(frameTimeNanos)
                 }.onFailure {
@@ -342,11 +375,114 @@ private fun FilamentGlbSurface(
                 }
                 mv.transformToUnitCube()
                 mv.cameraFocalLength = (28f * latestZoomScale).coerceIn(12f, 96f)
+                morphChannels = extractMorphChannels(mv)
             }.onFailure {
+                morphChannels = emptyList()
                 onFailure()
             }
         }
     )
+}
+
+private fun extractMorphChannels(mv: ModelViewer): List<MorphChannel> {
+    val loaded = mv.asset ?: return emptyList()
+    val rm = mv.engine.renderableManager
+    val channels = ArrayList<MorphChannel>()
+    for (entity in loaded.entities) {
+        if (!rm.hasComponent(entity)) continue
+        val instance = rm.getInstance(entity)
+        val count = rm.getMorphTargetCount(instance)
+        if (count <= 0) continue
+        val names = runCatching { loaded.getMorphTargetNames(entity) }.getOrNull() ?: emptyArray()
+        val lowerNames = names.map { it.lowercase(Locale.US) }
+
+        fun findIdx(vararg keys: String): Int {
+            return lowerNames.indexOfFirst { name ->
+                keys.any { k ->
+                    name == k ||
+                        name.endsWith("_$k") ||
+                        name.endsWith(".$k") ||
+                        name.contains(k)
+                }
+            }
+        }
+
+        val aaIdx = findIdx("vrc.v_aa", "fcl_mth_a", "mouthopen", "jawopen", "viseme_aa", "aa")
+        val ihIdx = findIdx("vrc.v_ih", "fcl_mth_i", "viseme_ih", "ih")
+        val ohIdx = findIdx("vrc.v_oh", "fcl_mth_o", "mouthfunnel", "viseme_oh", "oh")
+        val eeIdx = findIdx("vrc.v_e", "fcl_mth_e", "viseme_e", "ee")
+        val blinkIdx = findIdx("fcl_eye_close", "eyeblink", "blink")
+        val blinkLIdx = findIdx("fcl_eye_close_l", "blink_l", "blinkleft", "eyeblinkleft")
+        val blinkRIdx = findIdx("fcl_eye_close_r", "blink_r", "blinkright", "eyeblinkright")
+        val joyIdx = findIdx("fcl_all_joy", "happy", "smile", "joy")
+        val angryIdx = findIdx("fcl_all_angry", "angry")
+        val sorrowIdx = findIdx("fcl_all_sorrow", "sorrow", "sad")
+        val surpriseIdx = findIdx("fcl_all_fun", "surprised", "surprise", "fun")
+
+        if (listOf(aaIdx, ihIdx, ohIdx, eeIdx, blinkIdx, blinkLIdx, blinkRIdx, joyIdx, angryIdx, sorrowIdx, surpriseIdx).any { it >= 0 }) {
+            channels += MorphChannel(
+                instance = instance,
+                count = count,
+                aaIdx = aaIdx,
+                ihIdx = ihIdx,
+                ohIdx = ohIdx,
+                eeIdx = eeIdx,
+                blinkIdx = blinkIdx,
+                blinkLeftIdx = blinkLIdx,
+                blinkRightIdx = blinkRIdx,
+                joyIdx = joyIdx,
+                angryIdx = angryIdx,
+                sorrowIdx = sorrowIdx,
+                surpriseIdx = surpriseIdx,
+                buffer = FloatArray(count)
+            )
+        }
+    }
+    return channels
+}
+
+private fun applyFacialMorphFrame(
+    mv: ModelViewer,
+    channels: List<MorphChannel>,
+    elapsedSec: Float,
+    speaking: Boolean,
+    emotionTag: String
+) {
+    val rm = mv.engine.renderableManager
+    val blinkCycle = elapsedSec % 4.2f
+    val blinkWeight = when {
+        blinkCycle in 0.0f..0.09f -> (blinkCycle / 0.09f).coerceIn(0f, 1f)
+        blinkCycle in 0.09f..0.20f -> (1f - (blinkCycle - 0.09f) / 0.11f).coerceIn(0f, 1f)
+        else -> 0f
+    }
+
+    val aaW = if (speaking) ((sin(elapsedSec * 14.5f) * 0.5f + 0.5f) * 0.72f).coerceIn(0f, 1f) else 0f
+    val ohW = if (speaking) ((sin(elapsedSec * 9.8f + 1.4f) * 0.5f + 0.5f) * 0.45f).coerceIn(0f, 1f) else 0f
+    val eeW = if (speaking) ((cos(elapsedSec * 11.2f) * 0.5f + 0.5f) * 0.35f).coerceIn(0f, 1f) else 0f
+    val ihW = if (speaking) ((sin(elapsedSec * 16.0f + 2.2f) * 0.5f + 0.5f) * 0.30f).coerceIn(0f, 1f) else 0f
+
+    val cue = emotionTag.lowercase(Locale.US)
+    val joyW = if (cue.contains("playful") || cue.contains("happy") || cue.contains("joy") || cue.contains("warm") || cue.contains("flirty")) 0.55f else 0f
+    val angryW = if (cue.contains("angry") || cue.contains("fierce") || cue.contains("strict")) 0.55f else 0f
+    val sorrowW = if (cue.contains("sad") || cue.contains("sorrow") || cue.contains("melancholy")) 0.55f else 0f
+    val surpriseW = if (cue.contains("surpris") || cue.contains("curious") || cue.contains("tease")) 0.45f else 0f
+
+    for (ch in channels) {
+        val buf = ch.buffer
+        buf.fill(0f)
+        if (ch.aaIdx in 0 until ch.count) buf[ch.aaIdx] = aaW
+        if (ch.ihIdx in 0 until ch.count) buf[ch.ihIdx] = ihW
+        if (ch.ohIdx in 0 until ch.count) buf[ch.ohIdx] = ohW
+        if (ch.eeIdx in 0 until ch.count) buf[ch.eeIdx] = eeW
+        if (ch.blinkIdx in 0 until ch.count) buf[ch.blinkIdx] = blinkWeight
+        if (ch.blinkLeftIdx in 0 until ch.count) buf[ch.blinkLeftIdx] = blinkWeight
+        if (ch.blinkRightIdx in 0 until ch.count) buf[ch.blinkRightIdx] = blinkWeight
+        if (ch.joyIdx in 0 until ch.count) buf[ch.joyIdx] = joyW
+        if (ch.angryIdx in 0 until ch.count) buf[ch.angryIdx] = angryW
+        if (ch.sorrowIdx in 0 until ch.count) buf[ch.sorrowIdx] = sorrowW
+        if (ch.surpriseIdx in 0 until ch.count) buf[ch.surpriseIdx] = surpriseW
+        rm.setMorphWeights(ch.instance, buf, ch.count)
+    }
 }
 
 @Composable

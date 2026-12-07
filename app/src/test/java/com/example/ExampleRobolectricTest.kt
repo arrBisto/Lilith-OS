@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.net.Uri
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.LilithDatabase
+import com.example.data.workspace.SafPathResolver
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -23,6 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -72,8 +75,9 @@ class ExampleRobolectricTest {
       }
     }
 
-    // Dashboard centerpiece is live and responsive
+    // Dashboard centerpiece and live UDS status badge are live and responsive
     composeRule.onNodeWithTag("dashboard_center_hub").assertIsDisplayed()
+    composeRule.onNodeWithTag("dashboard_uds_badge").assertIsDisplayed()
 
     // Verify skills didn't duplicate on startup & new Cloud + SD/Draft/Failover GGUF models are seeded
     val (skillCount, seededModels) = runBlocking {
@@ -137,6 +141,11 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("reset_avatar_zoom_button").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_ai_model_dropdown").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_soul_preset_strip").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_lilith_nsfw_option").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("Lilith NSFW").assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_lilith_nsfw_option").performClick()
+    advanceTimeAndWait(250L)
+    composeRule.onNodeWithText("LILITH NSFW • ALL 40 EMOTIONS & PERSONALITIES").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_open_voice_chat_button").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("close_avatar_settings_button").assertIsDisplayed().performClick()
     composeRule.waitForIdle()
@@ -182,5 +191,35 @@ class ExampleRobolectricTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("vault_provider_aliases_row").assertIsDisplayed()
     composeRule.onNodeWithText("LILITH_KEYSTORE").assertExists()
+
+    // Back to Dashboard -> Voice Mode -> verify unified full-duplex UI & 3D Avatar jump button
+    composeRule.onNodeWithTag("home_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("orbital_node_voice").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("voice_mic_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("voice_open_avatar_button").assertIsDisplayed()
+  }
+
+  @Test
+  fun `saf path resolver maps tree URIs and prunes stale uploads`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val primaryTree = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ADownload%2FAi%20offline%20models")
+    val resolvedPrimary = SafPathResolver.resolveTreeUriToPath(context, primaryTree)
+    assertEquals(true, resolvedPrimary.endsWith("/Download/Ai offline models"))
+
+    val rawTree = Uri.parse("content://com.android.externalstorage.documents/tree/raw%3A%2Fsdcard%2Fcustom_models")
+    assertEquals("/sdcard/custom_models", SafPathResolver.resolveTreeUriToPath(context, rawTree))
+
+    val tempDir = File(context.cacheDir, "prune_test_${System.nanoTime()}").apply { mkdirs() }
+    val staleTime = System.currentTimeMillis() - (72L * 60L * 60L * 1000L)
+    repeat(20) { idx ->
+      val f = File(tempDir, "upload_$idx.bin").apply { writeText("data") }
+      f.setLastModified(if (idx < 4) staleTime else System.currentTimeMillis() - idx * 1000L)
+    }
+    val removed = SafPathResolver.pruneDirectory(tempDir, keepNewestCount = 16)
+    assertEquals(4, removed)
+    assertEquals(16, tempDir.listFiles()?.size ?: 0)
+    tempDir.deleteRecursively()
   }
 }

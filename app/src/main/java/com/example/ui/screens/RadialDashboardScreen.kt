@@ -69,9 +69,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.R
+import com.example.data.ai.BrainConnectionState
+import com.example.data.ai.BrainLinkStatus
 import com.example.data.local.HarnessSettingsState
 import com.example.service.DeviceTelemetry
 import com.example.ui.model.HarnessTab
+import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberDanger
 import com.example.ui.theme.CyberSurfaceCard
 import com.example.ui.theme.CyberWarning
@@ -97,6 +100,8 @@ fun RadialDashboardScreen(
     telemetry: DeviceTelemetry,
     isBrainBusy: Boolean,
     brainStatusLabel: String,
+    brainConnectionState: BrainConnectionState = BrainConnectionState(),
+    onPingBrain: () -> Unit = {},
     onOpenTab: (HarnessTab) -> Unit,
     onTriggerSwarm: () -> Unit,
     onTriggerWatchdogTest: () -> Unit,
@@ -209,7 +214,29 @@ fun RadialDashboardScreen(
                 )
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val (badgeLabel, badgeColor) = when (brainConnectionState.status) {
+                    BrainLinkStatus.CONNECTED -> "UDS LIVE" to CyberCyan
+                    BrainLinkStatus.STREAMING -> "BRAIN STREAM" to accent
+                    BrainLinkStatus.FAILED -> "BRAIN ERR" to CyberDanger
+                    BrainLinkStatus.STANDBY -> "SAMPLE MODE" to CyberWarning
+                }
+                Surface(
+                    onClick = onPingBrain,
+                    color = CyberSurfaceCard,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.65f)),
+                    modifier = Modifier.testTag("dashboard_uds_badge")
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+
                 Surface(
                     color = CyberSurfaceCard,
                     shape = RoundedCornerShape(8.dp),
@@ -219,7 +246,7 @@ fun RadialDashboardScreen(
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -228,7 +255,7 @@ fun RadialDashboardScreen(
                             tint = if (telemetry.isThermalThrottled) CyberDanger else accent,
                             modifier = Modifier.size(14.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "${telemetry.batteryPercent}% • ${telemetry.batteryTempCelsius}°C",
                             style = MaterialTheme.typography.labelSmall

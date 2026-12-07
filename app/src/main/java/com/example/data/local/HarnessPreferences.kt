@@ -49,6 +49,9 @@ data class HarnessSettingsState(
     val activeProjectId: String = "lilith_core",
     val soulPreset: String = "velvet-vixen",
     val witMode: String = "Dark Humor",
+    val lilithNsfwEnabled: Boolean = false,
+    val selectedAvatarPath: String = "",
+    val autoLaunchBrainOnStartup: Boolean = true,
     val githubOAuthClientId: String = ""
 )
 
@@ -88,6 +91,9 @@ class HarnessPreferences(private val context: Context) {
         val ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
         val SOUL_PRESET = stringPreferencesKey("soul_preset")
         val WIT_MODE = stringPreferencesKey("wit_mode")
+        val LILITH_NSFW = booleanPreferencesKey("lilith_nsfw")
+        val SELECTED_AVATAR_PATH = stringPreferencesKey("selected_avatar_path")
+        val AUTO_LAUNCH_BRAIN = booleanPreferencesKey("auto_launch_brain")
         val GITHUB_OAUTH_CLIENT_ID = stringPreferencesKey("github_oauth_client_id")
     }
 
@@ -128,6 +134,9 @@ class HarnessPreferences(private val context: Context) {
             activeProjectId = prefs[Keys.ACTIVE_PROJECT_ID] ?: "lilith_core",
             soulPreset = prefs[Keys.SOUL_PRESET] ?: "velvet-vixen",
             witMode = prefs[Keys.WIT_MODE] ?: "Dark Humor",
+            lilithNsfwEnabled = prefs[Keys.LILITH_NSFW] ?: false,
+            selectedAvatarPath = prefs[Keys.SELECTED_AVATAR_PATH] ?: "",
+            autoLaunchBrainOnStartup = prefs[Keys.AUTO_LAUNCH_BRAIN] ?: true,
             githubOAuthClientId = prefs[Keys.GITHUB_OAUTH_CLIENT_ID] ?: ""
         )
     }
@@ -180,6 +189,9 @@ class HarnessPreferences(private val context: Context) {
     suspend fun setActiveProjectId(projectId: String) = update { it[Keys.ACTIVE_PROJECT_ID] = projectId }
     suspend fun setSoulPreset(preset: String) = update { it[Keys.SOUL_PRESET] = preset }
     suspend fun setWitMode(witMode: String) = update { it[Keys.WIT_MODE] = witMode }
+    suspend fun setLilithNsfwEnabled(enabled: Boolean) = update { it[Keys.LILITH_NSFW] = enabled }
+    suspend fun setSelectedAvatarPath(path: String) = update { it[Keys.SELECTED_AVATAR_PATH] = path }
+    suspend fun setAutoLaunchBrainOnStartup(enabled: Boolean) = update { it[Keys.AUTO_LAUNCH_BRAIN] = enabled }
     suspend fun setGitHubOAuthClientId(clientId: String) = update {
         it[Keys.GITHUB_OAUTH_CLIENT_ID] = clientId.trim()
     }

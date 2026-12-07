@@ -113,11 +113,14 @@ class MainActivity : ComponentActivity() {
                             }
 
                             AppScreen.Dashboard -> {
+                                val brainConnectionState by vm.brainConnectionState.collectAsStateWithLifecycle()
                                 RadialDashboardScreen(
                                     settings = settings,
                                     telemetry = telemetry,
                                     isBrainBusy = isBrainBusy,
                                     brainStatusLabel = brainStatus,
+                                    brainConnectionState = brainConnectionState,
+                                    onPingBrain = vm::pingBrainUds,
                                     onOpenTab = vm::openTab,
                                     onTriggerSwarm = vm::triggerSwarmSimulation,
                                     onTriggerWatchdogTest = vm::simulateWatchdogCrashTest,
@@ -191,17 +194,32 @@ class MainActivity : ComponentActivity() {
                                         val isListening by vm.isVoiceListening.collectAsStateWithLifecycle()
                                         val amplitude by vm.voiceAmplitude.collectAsStateWithLifecycle()
                                         val messages by vm.chatMessages.collectAsStateWithLifecycle()
+                                        val streamingReply by vm.streamingReply.collectAsStateWithLifecycle()
+                                        val latestSpeechTurn by vm.avatarSpeechTurn.collectAsStateWithLifecycle()
+                                        val ttsClauses by vm.ttsClauseQueue.collectAsStateWithLifecycle()
+                                        val ttsAudioFrames by vm.ttsAudioFrameQueue.collectAsStateWithLifecycle()
                                         VoiceModeScreen(
                                             isListening = isListening,
                                             amplitude = amplitude,
                                             lastResponse = messages.lastOrNull { it.role == "assistant" }?.content,
+                                            streamingReply = streamingReply,
+                                            latestSpeechTurn = latestSpeechTurn,
+                                            ttsClauses = ttsClauses,
+                                            ttsAudioFrames = ttsAudioFrames,
                                             screenOnEnabled = settings.screenOnVoiceAvatar,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
                                             onHomeClick = vm::navigateToDashboard,
                                             onToggleMic = vm::toggleVoiceListening,
+                                            onUpdateVoiceState = vm::updateVoiceListeningState,
+                                            onSetTtsSpeaking = vm::setAvatarTtsSpeaking,
                                             onSubmitUtterance = vm::submitVoiceUtterance,
-                                            onPrewarmVoice = vm::prewarmVoice
+                                            onConsumeSpeechTurn = vm::consumeAvatarSpeechTurn,
+                                            onConsumeTtsClause = vm::consumeTtsClause,
+                                            onConsumeTtsAudioFrame = vm::consumeTtsAudioFrame,
+                                            onBargeInCancel = { vm.bargeInCancelAvatar(false) },
+                                            onPrewarmVoice = vm::prewarmVoice,
+                                            onOpenAvatarMode = { vm.openTab(HarnessTab.AVATAR) }
                                         )
                                     }
 
@@ -233,6 +251,7 @@ class MainActivity : ComponentActivity() {
                                             ttsAudioFrames = ttsAudioFrames,
                                             soulPreset = settings.soulPreset,
                                             witMode = settings.witMode,
+                                            lilithNsfwEnabled = settings.lilithNsfwEnabled,
                                             screenOnEnabled = settings.screenOnVoiceAvatar,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
@@ -244,6 +263,7 @@ class MainActivity : ComponentActivity() {
                                             onPrewarmVoice = vm::prewarmVoice,
                                             onSelectSoulPreset = vm::setSoulPreset,
                                             onSelectWitMode = vm::setWitMode,
+                                            onToggleLilithNsfw = vm::setLilithNsfwEnabled,
                                             onToggleOpenVoiceChat = vm::setOpenVoiceChat,
                                             onSetTtsSpeaking = vm::setAvatarTtsSpeaking,
                                             onSubmitVoiceUtterance = vm::submitAvatarVoiceUtterance,
@@ -468,7 +488,8 @@ class MainActivity : ComponentActivity() {
                                             onSetKeepAwake = vm::setKeepAwake,
                                             onSetKeepAwakeTask = vm::setKeepAwakeTask,
                                             onSetScreenOn = vm::setScreenOnVoiceAvatar,
-                                            onLaunchBrainDaemon = vm::launchLocalBrainDaemon
+                                            onLaunchBrainDaemon = vm::launchLocalBrainDaemon,
+                                            onSetAutoLaunchBrain = vm::setAutoLaunchBrain
                                         )
                                     }
                                 }

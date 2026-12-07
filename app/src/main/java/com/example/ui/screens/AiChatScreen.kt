@@ -33,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
@@ -43,9 +45,7 @@ import androidx.compose.material.icons.rounded.ClearAll
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Psychology
@@ -360,7 +360,7 @@ fun AiChatScreen(
                 onClick = { onCycleReasoningMode(nextReasoning) }
             )
             ChatFeatureChip(
-                icon = Icons.Rounded.MenuBook,
+                icon = Icons.AutoMirrored.Rounded.MenuBook,
                 label = if (includeRag) "@RAG: ON" else "@RAG: OFF",
                 active = includeRag,
                 accent = accent,
@@ -407,7 +407,7 @@ fun AiChatScreen(
                     .padding(horizontal = 16.dp, vertical = 3.dp)
             ) {
                 Text(
-                    text = "Local GGUF mode active (${selectedModel?.name ?: "Offline"}). Responses include local RAG & Gotcha context.",
+                    text = "Local GGUF mode active (${selectedModel.name}). Responses include local RAG & Gotcha context.",
                     style = MaterialTheme.typography.labelSmall,
                     color = accent,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
@@ -679,7 +679,7 @@ fun AiChatScreen(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.InsertDriveFile,
+                                    imageVector = Icons.AutoMirrored.Rounded.InsertDriveFile,
                                     contentDescription = null,
                                     tint = accent,
                                     modifier = Modifier.size(20.dp)

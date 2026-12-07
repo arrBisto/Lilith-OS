@@ -5,13 +5,10 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.provider.OpenableColumns
 import android.util.Log
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import com.example.data.ai.AiRepository
 import com.example.data.ai.AiRequestContext
 import com.example.data.ai.BrainActionRequest
@@ -19,6 +16,8 @@ import com.example.data.ai.BrainActionResponseOutbound
 import com.example.data.ai.BrainConnectionState
 import com.example.data.ai.BrainGeneratedImageEvent
 import com.example.data.ai.BrainHarnessHooks
+import com.example.data.ai.BrainLinkStatus
+import com.example.data.ai.BrainProcessManager
 import com.example.data.ai.ChatAttachment
 import com.example.data.ai.HybridBrainAiRepository
 import com.example.data.ai.RemoteSkillEntry
@@ -27,7 +26,6 @@ import com.example.data.ai.TtsAudioFrameEvent
 import com.example.data.ai.TtsClauseEvent
 import com.example.data.ai.UnixDomainBrainClient
 import com.example.data.github.GitHubCommitWrapper
-import com.example.data.github.GitHubDevicePollOutcome
 import com.example.data.github.GitHubRepoResponse
 import com.example.data.github.GitHubRepository
 import com.example.data.github.GitHubUserRepoItem
@@ -48,6 +46,7 @@ import com.example.data.local.RagDocumentEntity
 import com.example.data.local.SavedProfileEntity
 import com.example.data.local.SkillEntity
 import com.example.data.workspace.ProotWorkspaceManager
+import com.example.data.workspace.SafPathResolver
 import com.example.data.workspace.WorkspaceFileNode
 import com.example.data.workspace.WorkspaceProjectMetadata
 import com.example.service.ApkInstallOutcome
@@ -123,6 +122,29 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val udsBrainClient = UnixDomainBrainClient(appContext)
     val brainConnectionState: StateFlow<BrainConnectionState> = udsBrainClient.connectionState
     val aiRepository: AiRepository = HybridBrainAiRepository(udsBrainClient, ::buildBrainHooks)
+
+    private val brainProcessManager = BrainProcessManager(
+        context = appContext,
+        scope = viewModelScope,
+        onDaemonLine = { line, isError ->
+            _terminalLines.value = (_terminalLines.value + TerminalLine(text = line, isError = isError)).takeLast(140)
+        },
+        onUnexpectedExit = { exitCode, tailLogs ->
+            viewModelScope.launch {
+                dao.insertGotcha(
+                    GotchaEntity(
+                        title = "lilith_brain Daemon Exited (code $exitCode)",
+                        errorSignature = "BRAIN_EXIT_$exitCode",
+                        rootCause = tailLogs.ifBlank { "Native daemon terminated unexpectedly." },
+                        mitigationRule = "Inspect 'brain-logs' in Proot Terminal and verify argv[1] data directory / model files.",
+                        sourceTab = "Brain Daemon",
+                        severity = "HIGH"
+                    )
+                )
+            }
+        }
+    )
+    val brainLogs: StateFlow<List<String>> = brainProcessManager.logs
 
     val settings: StateFlow<HarnessSettingsState> = prefs.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HarnessSettingsState())
@@ -215,17 +237,23 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val _projectEditorContent = MutableStateFlow("")
     val projectEditorContent: StateFlow<String> = _projectEditorContent.asStateFlow()
 
-    private val _githubFeed = MutableStateFlow(GitHubFeedState())
-    val githubFeed: StateFlow<GitHubFeedState> = _githubFeed.asStateFlow()
+    private val githubSyncCoordinator = GitHubSyncCoordinator(
+        scope = viewModelScope,
+        githubRepo = githubRepo,
+        vault = vault,
+        workspace = workspace,
+        prefs = prefs,
+        settingsProvider = { settings.value },
+        onStatusBanner = { _statusBanner.value = it },
+        onEmitActivity = ::emitHarnessActivity,
+        onLoadDefaultFile = { loadProjectFile(workspace.pickDefaultEntryFile()) },
+        onHaptic = ::haptic
+    )
 
-    private val _userGitHubRepos = MutableStateFlow<List<GitHubUserRepoItem>>(emptyList())
-    val userGitHubRepos: StateFlow<List<GitHubUserRepoItem>> = _userGitHubRepos.asStateFlow()
-
-    private val _isGitHubSyncBusy = MutableStateFlow(false)
-    val isGitHubSyncBusy: StateFlow<Boolean> = _isGitHubSyncBusy.asStateFlow()
-
-    private val _githubAuthState = MutableStateFlow(GitHubAuthState())
-    val githubAuthState: StateFlow<GitHubAuthState> = _githubAuthState.asStateFlow()
+    val githubFeed: StateFlow<GitHubFeedState> = githubSyncCoordinator.githubFeed
+    val userGitHubRepos: StateFlow<List<GitHubUserRepoItem>> = githubSyncCoordinator.userGitHubRepos
+    val isGitHubSyncBusy: StateFlow<Boolean> = githubSyncCoordinator.isGitHubSyncBusy
+    val githubAuthState: StateFlow<GitHubAuthState> = githubSyncCoordinator.githubAuthState
 
     private val _voiceAmplitude = MutableStateFlow(0.15f)
     val voiceAmplitude: StateFlow<Float> = _voiceAmplitude.asStateFlow()
@@ -290,21 +318,43 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     private var heartbeatJob: Job? = null
     private var activeInferenceJob: Job? = null
-    private var githubDevicePollJob: Job? = null
 
     init {
         refreshTelemetryLoop()
         viewModelScope.launch {
-            val savedId = runCatching { withContext(Dispatchers.IO) { prefs.settingsFlow.first().activeProjectId } }
-                .getOrDefault("lilith_core")
-            if (savedId != "lilith_core") {
-                workspace.switchProject(savedId)
+            val initialSettings = runCatching { withContext(Dispatchers.IO) { prefs.settingsFlow.first() } }
+                .getOrDefault(HarnessSettingsState())
+            if (initialSettings.activeProjectId != "lilith_core") {
+                workspace.switchProject(initialSettings.activeProjectId)
+            }
+            if (initialSettings.selectedAvatarPath.isNotBlank()) {
+                val restoredValid = withContext(Dispatchers.IO) {
+                    initialSettings.selectedAvatarPath.startsWith("content://") ||
+                        File(initialSettings.selectedAvatarPath).let { it.exists() && it.canRead() }
+                }
+                if (restoredValid) {
+                    _avatarModelUri.value = initialSettings.selectedAvatarPath
+                }
             }
             loadProjectFile(workspace.pickDefaultEntryFile())
+            withContext(Dispatchers.IO) {
+                SafPathResolver.pruneDirectory(File(appContext.filesDir, "uploads"))
+            }
             val storedPat = runCatching { withContext(Dispatchers.IO) { vault.decryptSecret("GITHUB_PAT") } }
                 .getOrNull()
             if (!storedPat.isNullOrBlank()) {
                 refreshGitHubAccountStatus(silent = true)
+            }
+            if (initialSettings.udsBridgeEnabled) {
+                launch(Dispatchers.IO) {
+                    val reachable = udsBrainClient.ping(initialSettings.udsSocketName)
+                    if (!reachable && initialSettings.autoLaunchBrainOnStartup && brainProcessManager.resolveBinaryPath() != null) {
+                        if (brainProcessManager.launchDaemon().isSuccess) {
+                            delay(450L)
+                            udsBrainClient.ping(initialSettings.udsSocketName)
+                        }
+                    }
+                }
             }
         }
         ensureExtraModelsSeeded()
@@ -661,14 +711,22 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     fun mapFolderUri(type: String, uri: Uri?) {
         if (uri == null) return
-        val label = uri.lastPathSegment ?: uri.toString()
+        SafPathResolver.takePersistableReadPermission(appContext, uri)
+        val resolvedPath = SafPathResolver.resolveTreeUriToPath(appContext, uri)
         viewModelScope.launch {
             when (type) {
-                "models" -> prefs.setModelsDir(label)
-                "avatars" -> prefs.setAvatarsDir(label)
-                "extensions" -> prefs.setExtensionsDir(label)
+                "models" -> {
+                    prefs.setModelsDir(resolvedPath)
+                    scanLocalModelsDirectory()
+                }
+                "avatars" -> {
+                    prefs.setAvatarsDir(resolvedPath)
+                    refreshAvailableAvatars()
+                }
+                "extensions" -> prefs.setExtensionsDir(resolvedPath)
             }
-            _wizardLogs.value = _wizardLogs.value + "[MAP] $type -> $label"
+            _wizardLogs.value = _wizardLogs.value + "[MAP] $type -> $resolvedPath"
+            _statusBanner.value = "Mapped $type directory: $resolvedPath"
         }
     }
 
@@ -679,31 +737,107 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             _wizardLogs.value = emptyList()
             emitHarnessActivity(building = true)
             try {
-                val steps = listOf(
-                    "[INIT] Checking hardware capabilities (aarch64 / NEON)...",
-                    "[VAULT] Initializing AndroidKeyStore AES-256-GCM master key...",
-                    "[PROOT] Mounting ${settings.value.prootDistro} sandbox rootfs...",
-                    "[ASSETS] Verify setup_wizard_proot.sh targets: cacert.pem, whisper.cpp, sherpa-onnx (kokoro-en-v0_19 + silero_vad.onnx), sqlite-vec, tree-sitter",
-                    "[MODELS] Recommended local models in Download: qwen2.5-0.5b-Q8_0.gguf (draft), Dolphin3.0-Qwen2.5-3b-Q4_K_M.gguf (failover), mmproj-*.gguf",
-                    "[REA] Staging github.com/morluto/rea CLI bridge -> /opt/rea",
-                    "[CRAFT] Registering storytold/craft-anything aarch64 wrapper...",
-                    "[SECCOMP] Applying libseccomp syscall filter (ephemeral no-net)...",
-                    "[WATCHDOG] Starting TASK_HEARTBEAT monitor & Gotcha DB..."
-                )
-                for (line in steps) {
+                fun appendLog(line: String) {
                     _wizardLogs.value = _wizardLogs.value + line
-                    delay(220L)
                 }
+
+                val currentSettings = settings.value
+                appendLog("[INIT] Arch=${Build.SUPPORTED_ABIS.firstOrNull() ?: "aarch64"} | Device=${Build.MANUFACTURER} ${Build.MODEL}")
+                delay(120L)
+
+                val allFilesOk = hasAllFilesAccess()
+                appendLog(
+                    if (allFilesOk) "[STORAGE] All Files Access (MANAGE_EXTERNAL_STORAGE): GRANTED"
+                    else "[STORAGE] All Files Access: NOT GRANTED (offline GGUF/APK writes limited to app storage)"
+                )
+
+                val ks = vault.getKeystoreStatus()
+                appendLog("[VAULT] ${ks.algorithm} • Key generated=${ks.keyGenerated}")
+
                 if (initialApiKeyName.isNotBlank() && initialApiKeyValue.isNotBlank()) {
                     val res = vault.saveSecret(initialApiKeyName, initialApiKeyValue)
-                    _wizardLogs.value = _wizardLogs.value + if (res.isSuccess) {
-                        "[VAULT] Encrypted secret '$initialApiKeyName' stored in AndroidKeyStore."
-                    } else {
-                        "[VAULT] Error: ${res.exceptionOrNull()?.message}"
-                    }
+                    appendLog(
+                        if (res.isSuccess) "[VAULT] Encrypted '$initialApiKeyName' stored in AndroidKeyStore."
+                        else "[VAULT] Error: ${res.exceptionOrNull()?.message}"
+                    )
                 }
-                _wizardLogs.value = _wizardLogs.value + "[DONE] Lilith-OS Harness ready. Transitioning to 3D Radial Dashboard..."
-                delay(400L)
+
+                val fsReport = withContext(Dispatchers.IO) {
+                    val dataDir = appContext.filesDir
+                    val prootCandidates = listOf(
+                        File(dataDir, "setup_wizard_proot.sh"),
+                        File(dataDir, "bin/proot"),
+                        File(dataDir, "proot")
+                    )
+                    val assetTargets = listOf(
+                        "cacert.pem" to listOf(File(dataDir, "cacert.pem"), File(dataDir, "ssl/cacert.pem")),
+                        "whisper.cpp" to listOf(File(dataDir, "whisper"), File(dataDir, "models/ggml-base.en.bin")),
+                        "kokoro-tts" to listOf(File(dataDir, "kokoro-en-v0_19"), File(dataDir, "tts/kokoro-en-v0_19")),
+                        "silero_vad.onnx" to listOf(File(dataDir, "silero_vad.onnx"), File(dataDir, "vad/silero_vad.onnx")),
+                        "sqlite-vec" to listOf(File(dataDir, "sqlite-vec"), File(dataDir, "lib/vec0.so")),
+                        "tree-sitter" to listOf(File(dataDir, "tree-sitter"), File(dataDir, "lib/libtree-sitter.so"))
+                    )
+                    val modelsDir = File(
+                        currentSettings.modelsDirUri.takeIf { it.startsWith("/") }
+                            ?: "/storage/emulated/0/Download/Ai offline models"
+                    )
+                    val ggufs = if (modelsDir.exists() && modelsDir.canRead()) {
+                        modelsDir.listFiles()?.filter { it.isFile && it.extension.equals("gguf", true) }.orEmpty()
+                    } else emptyList()
+
+                    val avatarsDir = File(
+                        currentSettings.avatarsDirUri.takeIf { it.startsWith("/") }
+                            ?: "/storage/emulated/0/Download/vrm models"
+                    )
+                    val avatars = if (avatarsDir.exists() && avatarsDir.canRead()) {
+                        avatarsDir.listFiles()?.filter {
+                            it.isFile && it.extension.lowercase() in setOf("vrm", "glb", "gltf")
+                        }.orEmpty()
+                    } else emptyList()
+
+                    val brainBin = brainProcessManager.resolveBinaryPath()
+                    Triple(
+                        Pair(prootCandidates.firstOrNull { it.exists() }, assetTargets),
+                        Pair(ggufs, avatars),
+                        brainBin
+                    )
+                }
+
+                val (prootAndAssets, modelsAndAvatars, brainBinary) = fsReport
+                val (prootHit, assetTargets) = prootAndAssets
+                appendLog(
+                    if (prootHit != null) "[PROOT] Distro '${currentSettings.prootDistro}' found: ${prootHit.absolutePath}"
+                    else "[PROOT] '${currentSettings.prootDistro}' script not yet staged in ${appContext.filesDir.absolutePath}"
+                )
+
+                val presentAssets = assetTargets.filter { (_, paths) -> paths.any { it.exists() } }.map { it.first }
+                val missingAssets = assetTargets.filter { (_, paths) -> paths.none { it.exists() } }.map { it.first }
+                appendLog("[ASSETS] Present=${presentAssets.ifEmpty { listOf("none") }.joinToString(", ")}")
+                if (missingAssets.isNotEmpty()) {
+                    appendLog("[ASSETS] Pending Proot Setup Wizard: ${missingAssets.joinToString(", ")}")
+                }
+
+                val (ggufs, avatars) = modelsAndAvatars
+                appendLog("[MODELS] Found ${ggufs.size} .gguf file(s) in ${currentSettings.modelsDirUri}")
+                appendLog("[AVATARS] Found ${avatars.size} .vrm/.glb/.gltf file(s) in ${currentSettings.avatarsDirUri}")
+
+                val udsLive = if (currentSettings.udsBridgeEnabled) {
+                    if (brainBinary != null && !udsBrainClient.ping(currentSettings.udsSocketName) && currentSettings.autoLaunchBrainOnStartup) {
+                        brainProcessManager.launchDaemon(brainBinary)
+                        delay(450L)
+                    }
+                    udsBrainClient.ping(currentSettings.udsSocketName)
+                } else false
+
+                appendLog(
+                    when {
+                        udsLive -> "[BRAIN] Live C++ Brain verified on @${currentSettings.udsSocketName}"
+                        brainBinary != null -> "[BRAIN] Binary staged at $brainBinary (standby until UDS socket binds)"
+                        else -> "[BRAIN] C++ Brain binary not bundled yet — fallback sample engine active"
+                    }
+                )
+                appendLog("[DONE] Preflight checks complete. Opening 3D Radial Dashboard...")
+                delay(350L)
                 prefs.setSetupCompleted(true)
                 _currentScreen.value = AppScreen.Dashboard
             } finally {
@@ -735,45 +869,13 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun resolveSafUriToLocalPath(uri: Uri, enforceImageCap: Boolean = false): String {
         return withContext(Dispatchers.IO) {
-            val rawName = getFileNameFromUri(uri)
-            val safeName = rawName
-                .replace("..", "_")
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .ifBlank { "upload_${System.currentTimeMillis()}" }
-            val uploadsDir = File(appContext.filesDir, "uploads").apply { mkdirs() }
-            val outFile = File(uploadsDir, "${System.currentTimeMillis()}_$safeName")
-            val copied = runCatching {
-                appContext.contentResolver.openInputStream(uri)?.use { input ->
-                    outFile.outputStream().use { output -> input.copyTo(output) }
-                    true
-                } ?: false
-            }.getOrDefault(false)
-            if (!copied || !outFile.exists() || !outFile.canRead()) {
-                return@withContext ""
-            }
-            val canonicalUploads = uploadsDir.canonicalFile
-            val canonicalOut = outFile.canonicalFile
-            if (!canonicalOut.path.startsWith(canonicalUploads.path + File.separator)) {
-                runCatching { outFile.delete() }
-                return@withContext ""
-            }
-            if (enforceImageCap && outFile.length() > 4L * 1024L * 1024L) {
-                runCatching {
-                    val bmp = BitmapFactory.decodeFile(outFile.absolutePath)
-                    if (bmp != null) {
-                        val compressed = File(uploadsDir, "compressed_${System.currentTimeMillis()}.jpg")
-                        compressed.outputStream().use { fos ->
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos)
-                        }
-                        bmp.recycle()
-                        if (compressed.exists() && compressed.length() <= 4L * 1024L * 1024L) {
-                            outFile.delete()
-                            return@withContext compressed.canonicalPath
-                        }
-                    }
-                }
-            }
-            canonicalOut.absolutePath
+            SafPathResolver.copyUriToAppSubdir(
+                context = appContext,
+                uri = uri,
+                subdir = "uploads",
+                prefixTimestamp = true,
+                enforceImageCap = enforceImageCap
+            )
         }
     }
 
@@ -781,10 +883,10 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         if (uri == null) return
         haptic()
         viewModelScope.launch {
-            val rawName = withContext(Dispatchers.IO) { getFileNameFromUri(uri) }
+            val rawName = withContext(Dispatchers.IO) { SafPathResolver.getDisplayName(appContext, uri) }
             val resolvedPath = resolveSafUriToLocalPath(uri, enforceImageCap = true)
             val size = withContext(Dispatchers.IO) {
-                if (resolvedPath.isNotBlank()) File(resolvedPath).length() else getFileSizeFromUri(uri)
+                if (resolvedPath.isNotBlank()) File(resolvedPath).length() else SafPathResolver.getFileSize(appContext, uri)
             }
             val att = ChatAttachment(
                 id = "${System.nanoTime()}",
@@ -809,8 +911,8 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val resolvedPath = resolveSafUriToLocalPath(uri, enforceImageCap = false)
             val (name, size, snippet) = withContext(Dispatchers.IO) {
-                val fileName = getFileNameFromUri(uri)
-                val fileSize = if (resolvedPath.isNotBlank()) File(resolvedPath).length() else getFileSizeFromUri(uri)
+                val fileName = SafPathResolver.getDisplayName(appContext, uri)
+                val fileSize = if (resolvedPath.isNotBlank()) File(resolvedPath).length() else SafPathResolver.getFileSize(appContext, uri)
                 val text = runCatching {
                     appContext.contentResolver.openInputStream(uri)?.use { stream ->
                         BufferedReader(InputStreamReader(stream)).readText().take(800)
@@ -1026,12 +1128,13 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             harnessTab = resolvedHarnessTab,
             soulPreset = currentSettings.soulPreset,
             witMode = currentSettings.witMode,
+            lilithNsfw = currentSettings.lilithNsfwEnabled,
             activeProjectName = currentProject.name,
             workspaceRoot = currentProject.rootPath,
             scratchpad = currentSettings.activeScratchpad,
             swarmMode = currentSettings.swarmMode,
             aiFailoverEnabled = currentSettings.aiFailoverEnabled,
-            soulBanterEnabled = currentSettings.soulBanterEnabled,
+            soulBanterEnabled = currentSettings.soulBanterEnabled || currentSettings.lilithNsfwEnabled,
             udsBridgeEnabled = currentSettings.udsBridgeEnabled,
             udsSocketName = currentSettings.udsSocketName
         )
@@ -1184,42 +1287,76 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         }
         val next = !_isVoiceListening.value
         _isVoiceListening.value = next
-        if (next) {
-            viewModelScope.launch {
-                while (_isVoiceListening.value) {
-                    _voiceAmplitude.value = (0.25f + Math.random().toFloat() * 0.7f).coerceIn(0.1f, 1.0f)
-                    delay(90L)
-                }
-                _voiceAmplitude.value = 0.12f
-            }
+        if (!next) {
+            _voiceAmplitude.value = 0.12f
+        }
+    }
+
+    fun updateVoiceListeningState(listening: Boolean, amplitude: Float? = null) {
+        _isVoiceListening.value = listening
+        if (amplitude != null) {
+            _voiceAmplitude.value = amplitude.coerceIn(0.10f, 1.0f)
+        } else if (!listening) {
+            _voiceAmplitude.value = 0.12f
         }
     }
 
     fun submitVoiceUtterance(utterance: String) {
-        if (utterance.isBlank()) return
+        val clean = utterance.trim()
+        if (clean.isEmpty()) return
         _isVoiceListening.value = false
-        _isAvatarLipSyncing.value = true
-        sendAgentPrompt(utterance)
-        viewModelScope.launch {
-            delay(2200L)
-            _isAvatarLipSyncing.value = false
+        _voiceAmplitude.value = 0.12f
+        activeInferenceJob?.cancel()
+        activeInferenceJob = viewModelScope.launch {
+            val activeBot = bots.value.firstOrNull { it.isActive }
+            val mode = _agentMode.value
+            dao.insertChatMessage(
+                ChatMessageEntity(
+                    role = "user",
+                    content = clean,
+                    mode = mode,
+                    botName = activeBot?.name ?: "Lilith Core"
+                )
+            )
+            executePromptPipeline(
+                prompt = clean,
+                mode = mode,
+                attachments = emptyList(),
+                emitAvatarSpeechTurn = true,
+                harnessTabOverride = "avatar_chat"
+            )
         }
     }
 
     // --- Avatar Mode, Filament 3D & Voice Chat ---
     fun setAvatarModelUri(uri: Uri?) {
         if (uri == null) return
-        val fullUri = uri.toString()
-        _avatarModelUri.value = fullUri
+        SafPathResolver.takePersistableReadPermission(appContext, uri)
         viewModelScope.launch {
-            val label = withContext(Dispatchers.IO) { getFileNameFromUri(uri) }
-            _statusBanner.value = "Loaded avatar model: $label"
+            val (label, resolvedPath) = withContext(Dispatchers.IO) {
+                val displayName = SafPathResolver.getDisplayName(appContext, uri)
+                val copiedPath = SafPathResolver.copyUriToAppSubdir(
+                    context = appContext,
+                    uri = uri,
+                    subdir = "lilith_os/avatars",
+                    prefixTimestamp = false,
+                    enforceImageCap = false
+                )
+                displayName to copiedPath.ifBlank { uri.toString() }
+            }
+            _avatarModelUri.value = resolvedPath
+            prefs.setSelectedAvatarPath(resolvedPath)
+            refreshAvailableAvatars()
+            _statusBanner.value = "Loaded & saved avatar model: $label"
         }
     }
 
     fun selectAvatarPath(pathOrUri: String?) {
         haptic()
         _avatarModelUri.value = pathOrUri
+        viewModelScope.launch {
+            prefs.setSelectedAvatarPath(pathOrUri.orEmpty())
+        }
         _statusBanner.value = if (pathOrUri.isNullOrBlank()) {
             "Switched avatar to Compose Hologram fallback"
         } else {
@@ -1419,7 +1556,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                     )
                     refreshGitHubFeed()
                 } else {
-                    _githubFeed.value = GitHubFeedState()
+                    githubSyncCoordinator.clearFeed()
                 }
                 loadProjectFile(workspace.pickDefaultEntryFile())
                 _statusBanner.value = "Active project: ${meta.name}"
@@ -1450,449 +1587,40 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         _currentScreen.value = AppScreen.TabScreen(HarnessTab.AGENT)
     }
 
-    fun loadMyGitHubRepos(patOverride: String = "") {
-        haptic()
-        viewModelScope.launch {
-            _isGitHubSyncBusy.value = true
-            try {
-                if (patOverride.isNotBlank()) {
-                    vault.saveSecret("GITHUB_PAT", patOverride.trim())
-                }
-                val token = vault.decryptSecret("GITHUB_PAT").orEmpty()
-                val res = githubRepo.listMyRepos(token)
-                res.onSuccess { repos ->
-                    _userGitHubRepos.value = repos
-                    _statusBanner.value = "Loaded ${repos.size} GitHub repositories"
-                }.onFailure { err ->
-                    _githubFeed.value = _githubFeed.value.copy(error = err.localizedMessage ?: "Failed to list repos")
-                    _statusBanner.value = err.localizedMessage ?: "GitHub auth failed"
-                }
-            } finally {
-                _isGitHubSyncBusy.value = false
-            }
-        }
-    }
+    fun loadMyGitHubRepos(patOverride: String = "") = githubSyncCoordinator.loadMyRepos(patOverride)
 
-    fun cloneGitHubRepoAsProject(repoSlug: String, branch: String = "", customRootPath: String? = null) {
-        val parsed = githubRepo.parseOwnerAndRepo(repoSlug)
-        if (parsed == null) {
-            _statusBanner.value = "Enter repo as owner/repo or GitHub URL"
-            return
-        }
-        haptic(heavy = true)
-        viewModelScope.launch {
-            _isGitHubSyncBusy.value = true
-            emitHarnessActivity(building = true)
-            try {
-                val created = workspace.createProject(
-                    rawName = parsed.second,
-                    template = "Empty",
-                    customRootPath = customRootPath,
-                    repoSlug = "${parsed.first}/${parsed.second}",
-                    branch = branch.ifBlank { "main" }
-                ).getOrThrow()
-                prefs.setActiveProjectId(created.id)
-                val token = vault.decryptSecret("GITHUB_PAT")
-                val pullRes = githubRepo.pullRepoIntoDirectory(
-                    owner = parsed.first,
-                    repo = parsed.second,
-                    branch = branch,
-                    targetDir = workspace.rootDir,
-                    token = token,
-                    clearTargetFirst = { workspace.clearActiveWorkingFilesForPull() }
-                )
-                pullRes.onSuccess { pulled ->
-                    workspace.updateActiveProjectRepo(
-                        repoSlug = pulled.fullName,
-                        branch = pulled.branch,
-                        commitSha = pulled.commitSha,
-                        syncedNow = true
-                    )
-                    prefs.setGitHubConfig(
-                        pulled.fullName,
-                        pulled.branch,
-                        settings.value.githubAutoPull,
-                        settings.value.githubAutoCommit
-                    )
-                    workspace.refreshTree()
-                    loadProjectFile(workspace.pickDefaultEntryFile())
-                    refreshGitHubFeed()
-                    _statusBanner.value = "Cloned ${pulled.fullName} (${pulled.filesDownloaded} files)"
-                }.onFailure { err ->
-                    _githubFeed.value = _githubFeed.value.copy(error = err.localizedMessage ?: "Clone failed")
-                    _statusBanner.value = "Clone failed: ${err.localizedMessage}"
-                }
-            } catch (e: Exception) {
-                _statusBanner.value = "Clone error: ${e.localizedMessage}"
-            } finally {
-                _isGitHubSyncBusy.value = false
-                emitHarnessActivity(building = false)
-            }
-        }
-    }
+    fun cloneGitHubRepoAsProject(repoSlug: String, branch: String = "", customRootPath: String? = null) =
+        githubSyncCoordinator.cloneRepoAsProject(repoSlug, branch, customRootPath)
 
-    fun pullActiveProjectFromGitHub() {
-        val current = workspace.activeProject.value
-        val slug = current.repoSlug.ifBlank { settings.value.githubRepoUrl }
-        val branch = current.branch.ifBlank { settings.value.githubBranch }
-        val parsed = githubRepo.parseOwnerAndRepo(slug)
-        if (parsed == null) {
-            _githubFeed.value = GitHubFeedState(error = "Link or clone a GitHub repo (owner/repo) first.")
-            return
-        }
-        haptic()
-        viewModelScope.launch {
-            _isGitHubSyncBusy.value = true
-            emitHarnessActivity(building = true)
-            try {
-                val token = vault.decryptSecret("GITHUB_PAT")
-                val res = githubRepo.pullRepoIntoDirectory(
-                    owner = parsed.first,
-                    repo = parsed.second,
-                    branch = branch,
-                    targetDir = workspace.rootDir,
-                    token = token,
-                    clearTargetFirst = { workspace.clearActiveWorkingFilesForPull() }
-                )
-                res.onSuccess { pulled ->
-                    workspace.updateActiveProjectRepo(
-                        repoSlug = pulled.fullName,
-                        branch = pulled.branch,
-                        commitSha = pulled.commitSha,
-                        syncedNow = true
-                    )
-                    workspace.refreshTree()
-                    loadProjectFile(workspace.pickDefaultEntryFile())
-                    refreshGitHubFeed()
-                    _statusBanner.value = "Pulled ${pulled.filesDownloaded} files from ${pulled.fullName}@${pulled.branch}"
-                }.onFailure { err ->
-                    _githubFeed.value = _githubFeed.value.copy(error = err.localizedMessage ?: "Pull failed")
-                    _statusBanner.value = "Pull failed: ${err.localizedMessage}"
-                }
-            } finally {
-                _isGitHubSyncBusy.value = false
-                emitHarnessActivity(building = false)
-            }
-        }
-    }
+    fun pullActiveProjectFromGitHub() = githubSyncCoordinator.pullActiveProject()
 
     fun pushActiveProjectToGitHub(
         commitMessage: String,
         repoSlugOverride: String = "",
         branchOverride: String = ""
-    ) {
-        val current = workspace.activeProject.value
-        val slug = repoSlugOverride.trim().ifBlank { current.repoSlug.ifBlank { settings.value.githubRepoUrl } }
-        val branch = branchOverride.trim().ifBlank { current.branch.ifBlank { settings.value.githubBranch } }
-        val parsed = githubRepo.parseOwnerAndRepo(slug)
-        if (parsed == null) {
-            _statusBanner.value = "Specify a target GitHub repo (owner/repo) before pushing."
-            return
-        }
-        haptic(heavy = true)
-        viewModelScope.launch {
-            _isGitHubSyncBusy.value = true
-            emitHarnessActivity(building = true)
-            try {
-                val token = vault.decryptSecret("GITHUB_PAT").orEmpty()
-                val filesToPush = workspace.collectSyncableFiles()
-                val res = githubRepo.pushDirectoryToRepo(
-                    owner = parsed.first,
-                    repo = parsed.second,
-                    branch = branch,
-                    commitMessage = commitMessage,
-                    files = filesToPush,
-                    token = token
-                )
-                res.onSuccess { pushed ->
-                    workspace.updateActiveProjectRepo(
-                        repoSlug = pushed.fullName,
-                        branch = pushed.branch,
-                        commitSha = pushed.commitSha,
-                        syncedNow = true
-                    )
-                    prefs.setGitHubConfig(
-                        pushed.fullName,
-                        pushed.branch,
-                        settings.value.githubAutoPull,
-                        settings.value.githubAutoCommit
-                    )
-                    refreshGitHubFeed()
-                    _statusBanner.value = "Pushed ${pushed.filesPushed} files -> ${pushed.fullName} (${pushed.commitSha.take(7)})"
-                }.onFailure { err ->
-                    _githubFeed.value = _githubFeed.value.copy(error = err.localizedMessage ?: "Push failed")
-                    _statusBanner.value = "Push failed: ${err.localizedMessage}"
-                }
-            } finally {
-                _isGitHubSyncBusy.value = false
-                emitHarnessActivity(building = false)
-            }
-        }
-    }
+    ) = githubSyncCoordinator.pushActiveProject(commitMessage, repoSlugOverride, branchOverride)
 
     fun createRemoteGitHubRepoForProject(
         repoName: String,
         description: String,
         isPrivate: Boolean,
         pushImmediately: Boolean
-    ) {
-        if (repoName.isBlank()) return
-        haptic(heavy = true)
-        viewModelScope.launch {
-            _isGitHubSyncBusy.value = true
-            emitHarnessActivity(building = true)
-            try {
-                val token = vault.decryptSecret("GITHUB_PAT").orEmpty()
-                val createdRes = githubRepo.createRemoteRepo(repoName, description, isPrivate, token)
-                createdRes.onSuccess { created ->
-                    workspace.updateActiveProjectRepo(
-                        repoSlug = created.fullName,
-                        branch = created.defaultBranch,
-                        syncedNow = false
-                    )
-                    prefs.setGitHubConfig(
-                        created.fullName,
-                        created.defaultBranch,
-                        settings.value.githubAutoPull,
-                        settings.value.githubAutoCommit
-                    )
-                    if (pushImmediately) {
-                        val files = workspace.collectSyncableFiles()
-                        val parsed = githubRepo.parseOwnerAndRepo(created.fullName)
-                        if (parsed != null && files.isNotEmpty()) {
-                            githubRepo.pushDirectoryToRepo(
-                                owner = parsed.first,
-                                repo = parsed.second,
-                                branch = created.defaultBranch,
-                                commitMessage = "Initial sync from Lilith-OS Harness",
-                                files = files,
-                                token = token
-                            ).onSuccess { pushed ->
-                                workspace.updateActiveProjectRepo(
-                                    repoSlug = pushed.fullName,
-                                    branch = pushed.branch,
-                                    commitSha = pushed.commitSha,
-                                    syncedNow = true
-                                )
-                            }
-                        }
-                    }
-                    refreshGitHubFeed()
-                    _statusBanner.value = "Created GitHub repo ${created.fullName}"
-                }.onFailure { err ->
-                    _statusBanner.value = "Create repo failed: ${err.localizedMessage}"
-                }
-            } finally {
-                _isGitHubSyncBusy.value = false
-                emitHarnessActivity(building = false)
-            }
-        }
-    }
+    ) = githubSyncCoordinator.createRemoteRepoForProject(repoName, description, isPrivate, pushImmediately)
 
-    fun refreshGitHubFeed() {
-        val activeProj = workspace.activeProject.value
-        val repoInput = activeProj.repoSlug.ifBlank { settings.value.githubRepoUrl }
-        val branchInput = activeProj.branch.ifBlank { settings.value.githubBranch }
-        val parsed = githubRepo.parseOwnerAndRepo(repoInput)
-        if (parsed == null) {
-            _githubFeed.value = GitHubFeedState(error = "Link a GitHub repo (via My Repos or Settings -> GitHub & CI/CD) to sync.")
-            return
-        }
-        viewModelScope.launch {
-            _githubFeed.value = _githubFeed.value.copy(isLoading = true, error = null)
-            val token = vault.decryptSecret("GITHUB_PAT")
-            val result = githubRepo.fetchRepoSnapshot(parsed.first, parsed.second, branchInput, token)
-            _githubFeed.value = result.fold(
-                onSuccess = { (repo, commits, runs) ->
-                    GitHubFeedState(isLoading = false, repo = repo, commits = commits, workflowRuns = runs)
-                },
-                onFailure = { e ->
-                    GitHubFeedState(isLoading = false, error = e.localizedMessage ?: "GitHub request failed")
-                }
-            )
-        }
-    }
+    fun refreshGitHubFeed() = githubSyncCoordinator.refreshFeed()
 
-    fun refreshGitHubAccountStatus(silent: Boolean = false) {
-        viewModelScope.launch {
-            val storedToken = withContext(Dispatchers.IO) { vault.decryptSecret("GITHUB_PAT").orEmpty() }
-            if (storedToken.isBlank()) {
-                _githubAuthState.value = GitHubAuthState()
-                return@launch
-            }
-            _githubAuthState.value = _githubAuthState.value.copy(
-                isChecking = true,
-                error = null
-            )
-            githubRepo.fetchAuthenticatedUser(storedToken)
-                .onSuccess { profile ->
-                    _githubAuthState.value = _githubAuthState.value.copy(
-                        isChecking = false,
-                        isConnected = true,
-                        username = profile.login,
-                        displayName = profile.displayName,
-                        email = profile.email,
-                        deviceFlowActive = false,
-                        userCode = "",
-                        statusMessage = "Signed in as @${profile.login}",
-                        error = null
-                    )
-                    if (!silent) {
-                        _statusBanner.value = "GitHub account verified: @${profile.login}"
-                    }
-                }
-                .onFailure { err ->
-                    _githubAuthState.value = _githubAuthState.value.copy(
-                        isChecking = false,
-                        isConnected = false,
-                        error = if (silent) null else (err.localizedMessage ?: "Could not verify saved GitHub token")
-                    )
-                }
-        }
-    }
+    fun refreshGitHubAccountStatus(silent: Boolean = false) = githubSyncCoordinator.refreshAccountStatus(silent)
 
-    fun completeGitHubSignInWithToken(rawToken: String) {
-        val clean = rawToken.trim()
-        if (clean.isBlank()) {
-            _githubAuthState.value = _githubAuthState.value.copy(
-                error = "Paste a GitHub token first, or use Browser Sign-In above."
-            )
-            return
-        }
-        haptic()
-        viewModelScope.launch {
-            _githubAuthState.value = _githubAuthState.value.copy(
-                isChecking = true,
-                error = null,
-                statusMessage = "Verifying GitHub credentials..."
-            )
-            val profileRes = githubRepo.fetchAuthenticatedUser(clean)
-            profileRes.onSuccess { profile ->
-                val saved = vault.saveSecret("GITHUB_PAT", clean)
-                if (saved.isFailure) {
-                    _githubAuthState.value = _githubAuthState.value.copy(
-                        isChecking = false,
-                        error = saved.exceptionOrNull()?.message ?: "Keystore encryption error"
-                    )
-                    return@onSuccess
-                }
-                githubDevicePollJob?.cancel()
-                githubDevicePollJob = null
-                _githubAuthState.value = GitHubAuthState(
-                    isChecking = false,
-                    isConnected = true,
-                    username = profile.login,
-                    displayName = profile.displayName,
-                    email = profile.email,
-                    deviceFlowActive = false,
-                    userCode = "",
-                    statusMessage = "Signed in as @${profile.login}",
-                    error = null
-                )
-                _statusBanner.value = "Signed in to GitHub as @${profile.login}"
-                loadMyGitHubRepos()
-            }.onFailure { err ->
-                _githubAuthState.value = _githubAuthState.value.copy(
-                    isChecking = false,
-                    error = err.localizedMessage ?: "GitHub rejected this token (check network or scopes)"
-                )
-            }
-        }
-    }
+    fun completeGitHubSignInWithToken(rawToken: String) = githubSyncCoordinator.completeSignInWithToken(rawToken)
 
     fun startGitHubDeviceSignIn(
         clientIdInput: String,
         onVerificationReady: (uri: String, userCode: String) -> Unit
-    ) {
-        val cleanClientId = clientIdInput.trim()
-        if (cleanClientId.isBlank()) {
-            _githubAuthState.value = _githubAuthState.value.copy(
-                error = "Enter your GitHub OAuth App Client ID first, or use Browser Token Sign-In below."
-            )
-            return
-        }
-        haptic(heavy = true)
-        githubDevicePollJob?.cancel()
-        viewModelScope.launch {
-            prefs.setGitHubOAuthClientId(cleanClientId)
-            _githubAuthState.value = _githubAuthState.value.copy(
-                isChecking = true,
-                error = null,
-                statusMessage = "Requesting GitHub verification code..."
-            )
-            val codeRes = githubRepo.requestDeviceCode(cleanClientId)
-            codeRes.onFailure { err ->
-                _githubAuthState.value = _githubAuthState.value.copy(
-                    isChecking = false,
-                    deviceFlowActive = false,
-                    error = err.localizedMessage ?: "Failed to start GitHub Device Flow"
-                )
-            }.onSuccess { info ->
-                _githubAuthState.value = _githubAuthState.value.copy(
-                    isChecking = false,
-                    deviceFlowActive = true,
-                    userCode = info.userCode,
-                    verificationUri = info.verificationUri,
-                    statusMessage = "Enter code ${info.userCode} in browser & approve access...",
-                    error = null
-                )
-                onVerificationReady(info.verificationUri, info.userCode)
-                githubDevicePollJob = viewModelScope.launch {
-                    val deadlineMs = System.currentTimeMillis() + (info.expiresInSec * 1000L)
-                    var intervalSec = info.intervalSec
-                    while (System.currentTimeMillis() < deadlineMs) {
-                        delay(intervalSec * 1000L)
-                        when (val outcome = githubRepo.pollDeviceAccessToken(cleanClientId, info.deviceCode, intervalSec)) {
-                            is GitHubDevicePollOutcome.Pending -> {
-                                intervalSec = outcome.nextIntervalSec
-                            }
-                            is GitHubDevicePollOutcome.SlowDown -> {
-                                intervalSec = outcome.nextIntervalSec
-                            }
-                            is GitHubDevicePollOutcome.Success -> {
-                                completeGitHubSignInWithToken(outcome.accessToken)
-                                return@launch
-                            }
-                            is GitHubDevicePollOutcome.Failed -> {
-                                _githubAuthState.value = _githubAuthState.value.copy(
-                                    deviceFlowActive = false,
-                                    error = outcome.message
-                                )
-                                return@launch
-                            }
-                        }
-                    }
-                    _githubAuthState.value = _githubAuthState.value.copy(
-                        deviceFlowActive = false,
-                        error = "Device code expired before authorization completed."
-                    )
-                }
-            }
-        }
-    }
+    ) = githubSyncCoordinator.startDeviceSignIn(clientIdInput, onVerificationReady)
 
-    fun cancelGitHubDeviceSignIn() {
-        githubDevicePollJob?.cancel()
-        githubDevicePollJob = null
-        _githubAuthState.value = _githubAuthState.value.copy(
-            deviceFlowActive = false,
-            userCode = "",
-            statusMessage = "",
-            error = null
-        )
-    }
+    fun cancelGitHubDeviceSignIn() = githubSyncCoordinator.cancelDeviceSignIn()
 
-    fun signOutGitHub() {
-        haptic(heavy = true)
-        githubDevicePollJob?.cancel()
-        githubDevicePollJob = null
-        viewModelScope.launch {
-            vault.deleteSecret("GITHUB_PAT")
-            _userGitHubRepos.value = emptyList()
-            _githubAuthState.value = GitHubAuthState()
-            _statusBanner.value = "Signed out of GitHub and cleared encrypted token."
-        }
-    }
+    fun signOutGitHub() = githubSyncCoordinator.signOut()
 
     // --- Terminal / Sandbox ---
     fun toggleSandboxNetwork() {
@@ -1906,50 +1634,77 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         haptic()
         val lines = _terminalLines.value.toMutableList()
         lines.add(TerminalLine(text = "kali@lilith-proot:~/workspace$ $cmd", isAccent = true))
+        _terminalLines.value = lines.takeLast(140)
 
         viewModelScope.launch {
-            val outputLines = when {
+            val outputLines: List<TerminalLine> = when {
                 cmd == "clear" -> {
                     _terminalLines.value = emptyList()
                     return@launch
                 }
                 cmd == "help" -> listOf(
                     "Available commands:",
-                    "  ls                List sandboxed workspace files",
-                    "  cat <path>        Inspect file contents",
-                    "  uname -a          Show Proot kernel environment",
-                    "  seccomp-status    Inspect sandbox syscall & net isolation",
-                    "  rea --status      Verify morluto/rea Node.js CLI bridge",
-                    "  craft --version   Verify storytold/craft-anything aarch64 binary",
+                    "  ls                List active workspace files",
+                    "  cat <path>        Inspect workspace file contents",
+                    "  brain-logs        Print recent native lilith_brain stdout/stderr logs",
+                    "  seccomp-status    Inspect sandbox net lock, Brain UDS & daemon state",
+                    "  <any command>     Routed to live Proot shell over Brain UDS when connected",
                     "  clear             Clear console"
-                )
-                cmd == "ls" -> workspace.files.value.map {
-                    if (it.isDirectory) "drwxr-xr-x  ${it.relativePath}/" else "-rw-r--r--  ${it.relativePath} (${it.sizeBytes} B)"
+                ).map { TerminalLine(text = it) }
+                cmd == "ls" -> {
+                    val items = workspace.files.value
+                    if (items.isEmpty()) listOf(TerminalLine(text = "(workspace empty)"))
+                    else items.map {
+                        TerminalLine(
+                            text = if (it.isDirectory) "drwxr-xr-x  ${it.relativePath}/"
+                            else "-rw-r--r--  ${it.relativePath} (${it.sizeBytes} B)"
+                        )
+                    }
                 }
                 cmd.startsWith("cat ") -> {
                     val path = cmd.removePrefix("cat ").trim()
                     val text = workspace.readFile(path)
-                    if (text.isBlank()) listOf("cat: $path: No such file in workspace") else text.lines()
+                    if (text.isBlank()) listOf(TerminalLine(text = "cat: $path: No such file in workspace", isError = true))
+                    else text.lines().map { TerminalLine(text = it) }
                 }
-                cmd == "uname -a" -> listOf("Linux lilith-proot 6.1.0-android14-aarch64 #1 SMP PREEMPT aarch64 Kali GNU/Linux")
+                cmd == "brain-logs" -> {
+                    val logs = brainProcessManager.logs.value
+                    if (logs.isEmpty()) listOf(TerminalLine(text = "[BRAIN] No daemon output captured yet (launch from Settings -> AI & Brain)."))
+                    else logs.takeLast(40).map { TerminalLine(text = it, isError = it.startsWith("[STDERR]")) }
+                }
                 cmd == "seccomp-status" -> listOf(
-                    "Sandbox: Ephemeral Proot Jail",
-                    "libseccomp filter: ACTIVE (ptrace, kexec_load, mount blocked)",
-                    "Network egress: ${if (_sandboxNetBlocked.value) "DISABLED (AF_INET/AF_INET6 dropped)" else "RESTRICTED"}"
+                    TerminalLine(text = "Distro target: ${settings.value.prootDistro}"),
+                    TerminalLine(text = "Workspace root: ${workspace.activeProject.value.rootPath}"),
+                    TerminalLine(text = "Network toggle: ${if (_sandboxNetBlocked.value) "BLOCKED (AF_INET/AF_INET6 dropped)" else "RESTRICTED"}"),
+                    TerminalLine(text = "Daemon running: ${brainProcessManager.isRunning()} | UDS: ${brainConnectionState.value.status.name}")
                 )
-                cmd.startsWith("rea") -> listOf(
-                    "[rea_wrapper.lua] Executing inside Proot Kali (no-net):",
-                    "> node /opt/rea/dist/cli.js ${cmd.removePrefix("rea").trim()}",
-                    "REA Bridge ready. Use Agent -> REA Mode for structured inspection."
-                )
-                cmd.startsWith("craft") -> listOf(
-                    "[craft_anything.lua] Executing linux-aarch64 binary:",
-                    "> /usr/local/bin/craft-anything ${cmd.removePrefix("craft").trim()}",
-                    "Craft Anything v0.9.2 (aarch64) ready inside sandbox."
-                )
-                else -> listOf("proot-sh: executed '$cmd' [exit 0 | sandboxed]")
+                else -> {
+                    val currentSettings = settings.value
+                    val liveConnected = currentSettings.udsBridgeEnabled &&
+                        (brainConnectionState.value.status == BrainLinkStatus.CONNECTED ||
+                            udsBrainClient.ping(currentSettings.udsSocketName))
+                    if (liveConnected) {
+                        udsBrainClient.runTerminalCommand(
+                            socketName = currentSettings.udsSocketName,
+                            command = cmd,
+                            workspaceRoot = workspace.activeProject.value.rootPath,
+                            netBlocked = _sandboxNetBlocked.value
+                        ).fold(
+                            onSuccess = { out -> out.map { TerminalLine(text = it) } },
+                            onFailure = { err -> listOf(TerminalLine(text = "[PROOT ERROR] ${err.message}", isError = true)) }
+                        )
+                    } else {
+                        listOf(
+                            TerminalLine(
+                                text = "[UDS OFFLINE] C++ Brain is not listening on @${currentSettings.udsSocketName}; cannot execute '$cmd' inside Proot.",
+                                isError = true
+                            ),
+                            TerminalLine(text = "Start lilith_brain in Settings -> AI & Brain, or use local workspace commands (ls, cat, brain-logs, seccomp-status).")
+                        )
+                    }
+                }
             }
-            _terminalLines.value = (lines + outputLines.map { TerminalLine(text = it) }).takeLast(120)
+            _terminalLines.value = (_terminalLines.value + outputLines).takeLast(140)
         }
     }
 
@@ -2170,7 +1925,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         if (uri == null) return
         viewModelScope.launch {
             val (name, content, size) = withContext(Dispatchers.IO) {
-                val fileName = getFileNameFromUri(uri)
+                val fileName = SafPathResolver.getDisplayName(appContext, uri)
                 val text = runCatching {
                     appContext.contentResolver.openInputStream(uri)?.use { stream ->
                         BufferedReader(InputStreamReader(stream)).readText()
@@ -2352,6 +2107,20 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             prefs.setWitMode(witMode)
             _statusBanner.value = "Avatar Wit Mode: $witMode"
+        }
+    }
+    fun setLilithNsfwEnabled(enabled: Boolean) {
+        haptic(heavy = enabled)
+        viewModelScope.launch {
+            prefs.setLilithNsfwEnabled(enabled)
+            if (enabled) {
+                prefs.setSoulBanter(true)
+            }
+            _statusBanner.value = if (enabled) {
+                "Lilith NSFW ON — Unrestricted access to all 40 emotions & personalities."
+            } else {
+                "Lilith NSFW disabled."
+            }
         }
     }
     fun setBrainBridgeConfig(enabled: Boolean, socketName: String) {
@@ -2634,12 +2403,19 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setAutoLaunchBrain(enabled: Boolean) {
+        haptic()
+        viewModelScope.launch {
+            prefs.setAutoLaunchBrainOnStartup(enabled)
+        }
+    }
+
     fun launchLocalBrainDaemon() {
         haptic(heavy = true)
         viewModelScope.launch(Dispatchers.IO) {
-            udsBrainClient.launchBrainDaemon()
-                .onSuccess {
-                    _statusBanner.value = "Started lilith_brain (argv[1]=${appContext.filesDir.absolutePath})"
+            brainProcessManager.launchDaemon()
+                .onSuccess { msg ->
+                    _statusBanner.value = "Brain daemon: $msg (argv[1]=${appContext.filesDir.absolutePath})"
                     delay(450L)
                     pingBrainUds()
                 }
@@ -2647,6 +2423,12 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                     _statusBanner.value = "Brain launch skipped: ${err.message}"
                 }
         }
+    }
+
+    fun stopLocalBrainDaemon() {
+        haptic()
+        brainProcessManager.stopDaemon()
+        _statusBanner.value = "Stopped local lilith_brain process."
     }
 
     private fun buildBrainHooks(): BrainHarnessHooks {
@@ -2760,8 +2542,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             vault.deleteSecret(alias)
             if (alias.trim().equals("GITHUB_PAT", ignoreCase = true)) {
-                _githubAuthState.value = GitHubAuthState()
-                _userGitHubRepos.value = emptyList()
+                githubSyncCoordinator.clearAuthAndRepos()
             }
         }
     }
@@ -2782,37 +2563,12 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun getFileNameFromUri(uri: Uri): String {
-        var result: String? = null
-        if (uri.scheme == "content") {
-            appContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) result = cursor.getString(idx)
-                }
-            }
-        }
-        return result ?: uri.lastPathSegment?.substringAfterLast('/') ?: "document.txt"
-    }
-
-    private fun getFileSizeFromUri(uri: Uri): Long {
-        var size = 0L
-        if (uri.scheme == "content") {
-            appContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (idx >= 0) size = cursor.getLong(idx)
-                }
-            }
-        }
-        return size
-    }
-
     override fun onCleared() {
         workspace.stop()
+        brainProcessManager.stopDaemon()
+        githubSyncCoordinator.dispose()
         heartbeatJob?.cancel()
         activeInferenceJob?.cancel()
-        githubDevicePollJob?.cancel()
         super.onCleared()
     }
 }

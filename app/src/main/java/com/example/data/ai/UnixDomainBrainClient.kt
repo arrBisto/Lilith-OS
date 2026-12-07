@@ -133,7 +133,7 @@ class UnixDomainBrainClient(private val context: Context) {
     ): Flow<String> = flow {
         val cleanName = socketName.trim().ifBlank { "lilith_brain_uds" }
         val sock = try {
-            openSocket(cleanName, timeoutMs = 15_000)
+            openSocket(cleanName, timeoutMs = 90_000)
         } catch (t: Throwable) {
             _connectionState.value = _connectionState.value.copy(
                 status = BrainLinkStatus.STANDBY,
@@ -162,8 +162,21 @@ class UnixDomainBrainClient(private val context: Context) {
                 lastSignal = "TASK_STARTED"
             )
 
+            var consecutiveTimeouts = 0
             while (true) {
-                val rawLine = reader.readLine() ?: break
+                val rawLine = try {
+                    val line = reader.readLine()
+                    consecutiveTimeouts = 0
+                    line ?: break
+                } catch (timeout: java.net.SocketTimeoutException) {
+                    consecutiveTimeouts++
+                    if (consecutiveTimeouts >= 4) throw timeout
+                    _connectionState.value = _connectionState.value.copy(
+                        lastSignal = "WAITING_LONG_TASK"
+                    )
+                    hooks.onTaskSignal("TASK_HEARTBEAT", "Long task running (wait $consecutiveTimeouts/4)...")
+                    continue
+                }
                 if (rawLine.isBlank()) continue
                 val event = runCatching { inboundAdapter.fromJson(rawLine) }.getOrNull() ?: continue
 
@@ -500,6 +513,66 @@ class UnixDomainBrainClient(private val context: Context) {
                     environment()["LILITH_DATA_DIR"] = dataDir
                 }
                 .start()
+        }
+    }
+
+    suspend fun runTerminalCommand(
+        socketName: String,
+        command: String,
+        workspaceRoot: String,
+        netBlocked: Boolean
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        val cleanName = socketName.trim().ifBlank { "lilith_brain_uds" }
+        val reqId = "term_${System.nanoTime()}"
+        runCatching {
+            openSocket(cleanName, timeoutMs = 20_000).use { sock ->
+                val writer = BufferedWriter(OutputStreamWriter(sock.outputStream, Charsets.UTF_8))
+                val reader = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
+                val envelope = BrainInferRequestEnvelope(
+                    requestId = reqId,
+                    prompt = "/proot [netBlocked=$netBlocked] $command",
+                    mode = "Standard",
+                    reasoningMode = "Fast",
+                    modelId = "proot-shell",
+                    swarmMode = "Failover",
+                    soulBanterEnabled = false,
+                    thermalThrottled = false,
+                    allowDeviceActions = false,
+                    harnessTab = "coding",
+                    workspaceRoot = workspaceRoot,
+                    activeBotName = "ProotTerminal",
+                    activeBotPrompt = "Execute the requested sandboxed Proot command cleanly and return stdout/stderr.",
+                    activeDirectives = emptyList(),
+                    activeSkills = listOf(
+                        BrainSkillPayload(
+                            name = "Proot Kali Shell Execution",
+                            triggerCommand = "/proot",
+                            category = "Sandbox & CLI"
+                        )
+                    ),
+                    ragSnippets = emptyList(),
+                    gotchas = emptyList(),
+                    attachments = emptyList(),
+                    scratchpad = ""
+                )
+                writer.write(inferAdapter.toJson(envelope))
+                writer.newLine()
+                writer.flush()
+
+                val collected = StringBuilder()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isBlank()) continue
+                    val event = runCatching { inboundAdapter.fromJson(line) }.getOrNull() ?: continue
+                    when (event.type) {
+                        "TOKEN_DELTA" -> collected.append(event.delta.orEmpty())
+                        "TASK_COMPLETED" -> break
+                        "TASK_FAILED" -> throw IOException(event.error ?: "Proot command failed")
+                    }
+                }
+                val raw = collected.toString().trimEnd()
+                if (raw.isBlank()) listOf("(no output)") else raw.lines()
+            }
         }
     }
 
