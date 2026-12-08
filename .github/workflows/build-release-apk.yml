@@ -1,0 +1,145 @@
+name: Build & Release Lilith-OS APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run unit & Robolectric tests before packaging APK"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Compile Harness & Package APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare signing keystores
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+              echo "Decoded debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated fallback debug.keystore"
+            fi
+          fi
+
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > my-upload-key.jks
+            echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
+            echo "Decoded release upload keystore my-upload-key.jks"
+          else
+            echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
+            echo "Release keystore secrets not set; skipping signed release build (debug APK will still be published)."
+          fi
+
+      - name: Run unit & Robolectric tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --console=plain
+
+      - name: Build Signed Release APK (when keystore secrets are configured)
+        if: ${{ env.HAS_RELEASE_KEYSTORE == 'true' }}
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon --console=plain
+
+      - name: Collect APKs & SHA-256 checksums
+        run: |
+          mkdir -p release-apks
+          DEBUG_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          if [ -z "$DEBUG_APK" ]; then
+            echo "Debug APK not found!"
+            exit 1
+          fi
+          cp "$DEBUG_APK" release-apks/Lilith-OS-debug.apk
+
+          if [ "$HAS_RELEASE_KEYSTORE" = "true" ]; then
+            RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            if [ -n "$RELEASE_APK" ]; then
+              cp "$RELEASE_APK" release-apks/Lilith-OS-release.apk
+            fi
+          fi
+
+          (cd release-apks && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh release-apks
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lilith-os-apk-${{ github.run_number }}
+          path: release-apks/*
+          retention-days: 30
+
+      - name: Resolve release metadata
+        id: release_meta
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "title=Lilith-OS ${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            git tag -f latest "${{ github.sha }}"
+            git push -f origin latest
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+            echo "title=Lilith-OS Latest Build" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish APK to GitHub Release
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: ${{ steps.release_meta.outputs.title }}
+          body: |
+            Automated Android Harness build from commit `${{ github.sha }}`.
+
+            - **`Lilith-OS-debug.apk`**: Installs directly on Android devices (signed with `debug.keystore.base64` for consistent in-place updates).
+            - **`Lilith-OS-release.apk`** *(included when `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` repo secrets are configured)*: Release-signed APK.
+            - **`SHA256SUMS.txt`**: Checksums for integrity verification.
+          files: release-apks/*
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
