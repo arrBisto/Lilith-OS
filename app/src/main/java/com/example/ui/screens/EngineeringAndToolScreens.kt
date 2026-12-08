@@ -76,6 +76,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ai.OnlineProvider
+import com.example.data.ai.OnlineTokenPoolManager
+import com.example.data.ai.OnlineTokenPoolSummary
 import com.example.data.github.GitHubUserRepoItem
 import com.example.data.local.ModelConfigEntity
 import com.example.data.local.PluginEntity
@@ -84,6 +87,7 @@ import com.example.data.workspace.WorkspaceProjectMetadata
 import com.example.service.DeviceTelemetry
 import com.example.ui.GitHubFeedState
 import com.example.ui.components.LilithTopBar
+import com.example.ui.components.OnlineApiKeysAndTokensCard
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberDanger
 import com.example.ui.theme.CyberSurfaceCard
@@ -987,14 +991,19 @@ fun ModelsScreen(
     models: List<ModelConfigEntity>,
     telemetry: DeviceTelemetry,
     isBrainBusy: Boolean,
+    onlineTokenPool: OnlineTokenPoolSummary = OnlineTokenPoolSummary(),
     onHomeClick: () -> Unit,
     onSelectModel: (String) -> Unit,
     onToggleDownload: (ModelConfigEntity) -> Unit,
     onScanLocalModels: () -> Unit,
-    onAddCustomModel: (String, String) -> Unit
+    onAddCustomModel: (String, String) -> Unit,
+    onSaveApiKey: (String, String) -> Unit = { _, _ -> },
+    onDeleteApiKey: (String) -> Unit = {},
+    onRefreshTokenPool: () -> Unit = {}
 ) {
     val accent = MaterialTheme.colorScheme.primary
     var showAddModelDialog by remember { mutableStateOf(false) }
+    var editingProvider by remember { mutableStateOf<OnlineProvider?>(null) }
     var customModelId by remember { mutableStateOf("") }
     var customProvider by remember { mutableStateOf("Online API") }
 
@@ -1058,7 +1067,26 @@ fun ModelsScreen(
                 }
             }
 
+            item(key = "online_token_pool_card_item") {
+                OnlineApiKeysAndTokensCard(
+                    summary = onlineTokenPool,
+                    accent = accent,
+                    onSaveApiKey = onSaveApiKey,
+                    onDeleteApiKey = onDeleteApiKey,
+                    onRefreshQuotas = onRefreshTokenPool,
+                    editingProvider = editingProvider,
+                    onEditingProviderChange = { editingProvider = it }
+                )
+            }
+
             items(models, key = { it.id }) { model ->
+                val onlineProvider = OnlineTokenPoolManager.providerForModel(model)
+                val providerSummary = onlineProvider?.let { prov ->
+                    onlineTokenPool.providers.firstOrNull { it.provider == prov }
+                }
+                val modelCtx = onlineTokenPool.modelContextById[model.id]
+                    ?: if (onlineProvider != null) OnlineTokenPoolManager.contextTokensForModel(model) else 0L
+                val onlineUnlocked = onlineProvider == null || (providerSummary?.hasKey == true)
                 Surface(
                     color = CyberSurfaceCard,
                     shape = RoundedCornerShape(12.dp),
@@ -1087,7 +1115,17 @@ fun ModelsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (model.vramEstimateMb > 0) {
+                            if (onlineProvider != null) {
+                                Text(
+                                    text = if (onlineUnlocked) {
+                                        "Context: ${OnlineTokenPoolManager.formatCompactTokens(modelCtx)} tok • Unlocked (${onlineProvider.alias})"
+                                    } else {
+                                        "Context: ${OnlineTokenPoolManager.formatCompactTokens(modelCtx)} tok • Locked (needs ${onlineProvider.alias})"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (onlineUnlocked) CyberCyan else CyberWarning
+                                )
+                            } else if (model.vramEstimateMb > 0) {
                                 Text("Est. RAM: ${model.vramEstimateMb} MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }

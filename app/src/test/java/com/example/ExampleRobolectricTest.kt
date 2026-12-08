@@ -158,13 +158,43 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("close_avatar_settings_button").assertIsDisplayed().performClick()
     composeRule.waitForIdle()
 
-    // Back to Dashboard -> Models tab
+    // Back to Dashboard -> Models tab (Online Token Pool & Inline API Key addition)
     composeRule.onNodeWithTag("home_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("orbital_node_models").performClick()
-    composeRule.waitForIdle()
+    for (i in 1..15) {
+      advanceTimeAndWait(150L)
+      if (composeRule.onAllNodesWithText("0/11 models active").fetchSemanticsNodes().isNotEmpty()) {
+        break
+      }
+    }
     composeRule.onNodeWithTag("scan_local_models_button").assertIsDisplayed()
     composeRule.onNodeWithTag("add_custom_model_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("online_token_pool_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("total_online_tokens_readout").assertIsDisplayed()
+    composeRule.onNodeWithTag("refresh_online_quotas_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("provider_key_row_GEMINI_API_KEY")
+      .performScrollTo()
+      .assertIsDisplayed()
+      .performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("provider_api_key_input")
+      .performScrollTo()
+      .assertIsDisplayed()
+      .performTextInput("AIzaTestKeyForTokenPool123456")
+    composeRule.onNodeWithTag("confirm_save_provider_key_button")
+      .performScrollTo()
+      .assertIsDisplayed()
+      .performClick()
+    for (i in 1..15) {
+      advanceTimeAndWait(200L)
+      if (composeRule.onAllNodesWithText("5/11 models active").fetchSemanticsNodes().isNotEmpty()) {
+        break
+      }
+    }
+    composeRule.onNodeWithTag("total_online_tokens_readout").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("5/11 models active").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("5.24M tokens").performScrollTo().assertIsDisplayed()
 
     // Back to Dashboard -> Projects tab (Multi-project & GitHub Sync)
     composeRule.onNodeWithTag("home_button").performClick()
@@ -197,6 +227,8 @@ class ExampleRobolectricTest {
 
     composeRule.onNodeWithTag("settings_search_input").performTextReplacement("Vault")
     composeRule.waitForIdle()
+    composeRule.onNodeWithTag("settings_online_token_pool_card").assertIsDisplayed()
+    composeRule.onNodeWithTag("settings_refresh_quotas_button").assertIsDisplayed()
     composeRule.onNodeWithTag("vault_provider_aliases_row").assertIsDisplayed()
     composeRule.onNodeWithText("LILITH_KEYSTORE").assertExists()
 

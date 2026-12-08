@@ -100,6 +100,8 @@ import androidx.compose.foundation.rememberScrollState
 import com.example.data.ai.BrainConnectionState
 import com.example.data.ai.BrainDiagnosticsStatus
 import com.example.data.ai.BrainLinkStatus
+import com.example.data.ai.OnlineTokenPoolManager
+import com.example.data.ai.OnlineTokenPoolSummary
 import com.example.data.local.DirectiveRuleEntity
 import com.example.data.local.HarnessSettingsState
 import com.example.data.local.KeystoreStatus
@@ -167,7 +169,9 @@ fun SettingsScreen(
     onSetKeepAwakeTask: (String, Boolean) -> Unit,
     onSetScreenOn: (Boolean) -> Unit,
     onLaunchBrainDaemon: () -> Unit = {},
-    onSetAutoLaunchBrain: (Boolean) -> Unit = {}
+    onSetAutoLaunchBrain: (Boolean) -> Unit = {},
+    onlineTokenPool: OnlineTokenPoolSummary = OnlineTokenPoolSummary(),
+    onRefreshTokenPool: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
@@ -629,6 +633,59 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = accent
                             )
+                            Surface(
+                                color = CyberSurfaceElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().testTag("settings_online_token_pool_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Online Token Pool: ${OnlineTokenPoolManager.formatCompactTokens(onlineTokenPool.totalUnlockedContextTokens)} tok",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accent
+                                        )
+                                        Text(
+                                            text = "${onlineTokenPool.unlockedOnlineModelsCount}/${onlineTokenPool.totalOnlineModelsCount} online models unlocked (${onlineTokenPool.configuredProvidersCount}/${onlineTokenPool.totalProvidersCount} keys)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CyberCyan
+                                        )
+                                        if (onlineTokenPool.totalLiveCreditsUsd != null || onlineTokenPool.totalLiveRemainingRateTokens != null) {
+                                            val liveParts = buildList {
+                                                onlineTokenPool.totalLiveRemainingRateTokens?.let {
+                                                    add("Rate left: ${OnlineTokenPoolManager.formatCompactTokens(it)}")
+                                                }
+                                                onlineTokenPool.totalLiveCreditsUsd?.let {
+                                                    add(String.format(java.util.Locale.US, "Credits: $%.2f", it))
+                                                }
+                                            }.joinToString(" • ")
+                                            Text(
+                                                text = liveParts,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = accent
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = onRefreshTokenPool,
+                                        enabled = !onlineTokenPool.isRefreshing && onlineTokenPool.configuredProvidersCount > 0,
+                                        border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.6f)),
+                                        modifier = Modifier.testTag("settings_refresh_quotas_button")
+                                    ) {
+                                        Text(
+                                            text = if (onlineTokenPool.isRefreshing) "Checking..." else "Check Quotas",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CyberCyan
+                                        )
+                                    }
+                                }
+                            }
                             var alias by remember { mutableStateOf("") }
                             var secret by remember { mutableStateOf("") }
                             val configuredAliases = remember(vaultEntries) { vaultEntries.map { it.alias }.toSet() }

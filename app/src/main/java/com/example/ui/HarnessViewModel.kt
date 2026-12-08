@@ -22,6 +22,10 @@ import com.example.data.ai.BrainLinkStatus
 import com.example.data.ai.BrainProcessManager
 import com.example.data.ai.ChatAttachment
 import com.example.data.ai.HybridBrainAiRepository
+import com.example.data.ai.OnlineProvider
+import com.example.data.ai.OnlineTokenPoolManager
+import com.example.data.ai.OnlineTokenPoolSummary
+import com.example.data.ai.ProviderLiveProbe
 import com.example.data.ai.RemoteSkillEntry
 import com.example.data.ai.SkillsCatalogState
 import com.example.data.ai.TtsAudioFrameEvent
@@ -69,6 +73,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -122,6 +127,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val telemetryMonitor = SystemTelemetryMonitor(appContext)
     private val webActionExecutor = WebActionExecutor(appContext)
     private val udsBrainClient = UnixDomainBrainClient(appContext)
+    private val onlineTokenPoolManager = OnlineTokenPoolManager()
     val brainConnectionState: StateFlow<BrainConnectionState> = udsBrainClient.connectionState
     val aiRepository: AiRepository = HybridBrainAiRepository(udsBrainClient, ::buildBrainHooks)
 
@@ -211,6 +217,22 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     private val _brainDiagnostics = MutableStateFlow(BrainDiagnosticsStatus())
     val brainDiagnostics: StateFlow<BrainDiagnosticsStatus> = _brainDiagnostics.asStateFlow()
+
+    private val _providerLiveProbes = MutableStateFlow<Map<OnlineProvider, ProviderLiveProbe>>(emptyMap())
+    private val _isRefreshingOnlineTokens = MutableStateFlow(false)
+    val onlineTokenPool: StateFlow<OnlineTokenPoolSummary> = combine(
+        models,
+        vault.entries,
+        _providerLiveProbes,
+        _isRefreshingOnlineTokens
+    ) { modelList, vaultList, probes, refreshing ->
+        OnlineTokenPoolManager.buildSummary(
+            models = modelList,
+            vaultEntries = vaultList,
+            probes = probes,
+            isRefreshing = refreshing
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OnlineTokenPoolSummary())
 
     private val _streamingReply = MutableStateFlow("")
     val streamingReply: StateFlow<String> = _streamingReply.asStateFlow()
@@ -2565,21 +2587,55 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { prefs.setOuterRingNodes(outer.joinToString(",")) }
     }
 
+    fun refreshOnlineTokenPool() {
+        if (_isRefreshingOnlineTokens.value) return
+        haptic()
+        viewModelScope.launch {
+            _isRefreshingOnlineTokens.value = true
+            try {
+                val results = onlineTokenPoolManager.refreshLiveQuotas(vault)
+                _providerLiveProbes.value = results
+                val summary = OnlineTokenPoolManager.buildSummary(
+                    models = models.value,
+                    vaultEntries = vault.entries.value,
+                    probes = results,
+                    isRefreshing = false
+                )
+                val formattedTotal = OnlineTokenPoolManager.formatCompactTokens(summary.totalUnlockedContextTokens)
+                val creditsNote = summary.totalLiveCreditsUsd?.let {
+                    String.format(java.util.Locale.US, " • $%.2f credits", it)
+                }.orEmpty()
+                _statusBanner.value =
+                    "Online Pool: ${summary.unlockedOnlineModelsCount}/${summary.totalOnlineModelsCount} models • $formattedTotal ctx$creditsNote"
+            } finally {
+                _isRefreshingOnlineTokens.value = false
+            }
+        }
+    }
+
     fun saveVaultSecret(alias: String, secret: String) {
         viewModelScope.launch {
-            val res = vault.saveSecret(alias, secret)
-            _statusBanner.value = if (res.isSuccess) "Encrypted '$alias' in AndroidKeyStore." else res.exceptionOrNull()?.message
-            if (res.isSuccess && alias.trim().equals("GITHUB_PAT", ignoreCase = true)) {
+            val cleanAlias = alias.trim()
+            val res = vault.saveSecret(cleanAlias, secret)
+            _statusBanner.value = if (res.isSuccess) "Encrypted '$cleanAlias' in AndroidKeyStore." else res.exceptionOrNull()?.message
+            if (res.isSuccess && cleanAlias.equals("GITHUB_PAT", ignoreCase = true)) {
                 refreshGitHubAccountStatus(silent = false)
+            }
+            if (res.isSuccess && OnlineProvider.entries.any { it.alias.equals(cleanAlias, ignoreCase = true) }) {
+                refreshOnlineTokenPool()
             }
         }
     }
 
     fun deleteVaultSecret(alias: String) {
         viewModelScope.launch {
-            vault.deleteSecret(alias)
-            if (alias.trim().equals("GITHUB_PAT", ignoreCase = true)) {
+            val cleanAlias = alias.trim()
+            vault.deleteSecret(cleanAlias)
+            if (cleanAlias.equals("GITHUB_PAT", ignoreCase = true)) {
                 githubSyncCoordinator.clearAuthAndRepos()
+            }
+            OnlineProvider.entries.firstOrNull { it.alias.equals(cleanAlias, ignoreCase = true) }?.let { provider ->
+                _providerLiveProbes.value = _providerLiveProbes.value - provider
             }
         }
     }

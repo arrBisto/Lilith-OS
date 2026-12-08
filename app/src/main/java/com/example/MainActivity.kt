@@ -80,6 +80,9 @@ class MainActivity : ComponentActivity() {
             }
 
             val snackbarHostState = remember { SnackbarHostState() }
+            LaunchedEffect(currentScreen) {
+                snackbarHostState.currentSnackbarData?.dismiss()
+            }
             LaunchedEffect(statusBanner) {
                 val msg = statusBanner
                 if (!msg.isNullOrBlank()) {
@@ -368,15 +371,20 @@ class MainActivity : ComponentActivity() {
 
                                     HarnessTab.MODELS -> {
                                         val models by vm.models.collectAsStateWithLifecycle()
+                                        val onlineTokenPool by vm.onlineTokenPool.collectAsStateWithLifecycle()
                                         ModelsScreen(
                                             models = models,
                                             telemetry = telemetry,
                                             isBrainBusy = isBrainBusy,
+                                            onlineTokenPool = onlineTokenPool,
                                             onHomeClick = vm::navigateToDashboard,
                                             onSelectModel = vm::selectModel,
                                             onToggleDownload = vm::toggleModelDownload,
                                             onScanLocalModels = vm::scanLocalModelsDirectory,
-                                            onAddCustomModel = vm::addCustomModelId
+                                            onAddCustomModel = vm::addCustomModelId,
+                                            onSaveApiKey = vm::saveVaultSecret,
+                                            onDeleteApiKey = vm::deleteVaultSecret,
+                                            onRefreshTokenPool = vm::refreshOnlineTokenPool
                                         )
                                     }
 
@@ -450,6 +458,7 @@ class MainActivity : ComponentActivity() {
                                         val vaultEntries by vm.vault.entries.collectAsStateWithLifecycle()
                                         val brainConnectionState by vm.brainConnectionState.collectAsStateWithLifecycle()
                                         val githubAuthState by vm.githubAuthState.collectAsStateWithLifecycle()
+                                        val onlineTokenPool by vm.onlineTokenPool.collectAsStateWithLifecycle()
                                         SettingsScreen(
                                             settings = settings,
                                             profiles = profiles,
@@ -495,7 +504,9 @@ class MainActivity : ComponentActivity() {
                                             onSetKeepAwakeTask = vm::setKeepAwakeTask,
                                             onSetScreenOn = vm::setScreenOnVoiceAvatar,
                                             onLaunchBrainDaemon = vm::launchLocalBrainDaemon,
-                                            onSetAutoLaunchBrain = vm::setAutoLaunchBrain
+                                            onSetAutoLaunchBrain = vm::setAutoLaunchBrain,
+                                            onlineTokenPool = onlineTokenPool,
+                                            onRefreshTokenPool = vm::refreshOnlineTokenPool
                                         )
                                     }
                                 }

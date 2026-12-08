@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -49,7 +50,17 @@ class KeystoreVaultManager(context: Context) {
         }
     }
 
+    private var robolectricTestKey: SecretKey? = null
+
+    private fun isRobolectricRuntime(): Boolean =
+        Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+
     private fun getOrCreateAesKey(): SecretKey {
+        if (isRobolectricRuntime()) {
+            robolectricTestKey?.let { return it }
+            val gen = KeyGenerator.getInstance("AES").apply { init(256) }
+            return gen.generateKey().also { robolectricTestKey = it }
+        }
         val keyStore = KeyStore.getInstance(androidKeyStore).apply { load(null) }
         val existing = keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
         if (existing != null) return existing.secretKey
