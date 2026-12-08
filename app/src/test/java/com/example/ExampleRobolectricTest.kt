@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -124,6 +125,7 @@ class ExampleRobolectricTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("chatbox_send_button").assertIsDisplayed()
     composeRule.onNodeWithText("Actions: OFF").assertIsDisplayed()
+    composeRule.onNodeWithTag("chat_compact_memory_chip").performScrollTo().assertIsDisplayed()
 
     // Back to Dashboard -> Avatar tab (verifies clean stage, talk button, Settings button below Home, and Settings overlay)
     composeRule.onNodeWithTag("home_button").performClick()
@@ -141,10 +143,16 @@ class ExampleRobolectricTest {
     composeRule.onNodeWithTag("reset_avatar_zoom_button").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_ai_model_dropdown").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_soul_preset_strip").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("avatar_voice_dropdown").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_lilith_nsfw_option").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithText("Lilith NSFW").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_lilith_nsfw_option").performClick()
-    advanceTimeAndWait(250L)
+    for (i in 1..15) {
+      advanceTimeAndWait(150L)
+      if (composeRule.onAllNodesWithText("LILITH NSFW • ALL 40 EMOTIONS & PERSONALITIES").fetchSemanticsNodes().isNotEmpty()) {
+        break
+      }
+    }
     composeRule.onNodeWithText("LILITH NSFW • ALL 40 EMOTIONS & PERSONALITIES").assertIsDisplayed()
     composeRule.onNodeWithTag("avatar_open_voice_chat_button").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("close_avatar_settings_button").assertIsDisplayed().performClick()

@@ -82,6 +82,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.ai.BrainDiagnosticsStatus
 import com.example.data.ai.ChatAttachment
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.ModelConfigEntity
@@ -117,6 +118,7 @@ fun AiChatScreen(
     allowDeviceActions: Boolean,
     telemetry: DeviceTelemetry,
     isBrainBusy: Boolean,
+    brainDiagnostics: BrainDiagnosticsStatus = BrainDiagnosticsStatus(),
     onHomeClick: () -> Unit,
     onSelectModel: (ModelConfigEntity) -> Unit,
     onSwitchOfflineOnline: (Boolean) -> Unit,
@@ -374,6 +376,20 @@ fun AiChatScreen(
                 onClick = { onToggleAllowDeviceActions(!allowDeviceActions) }
             )
             ChatFeatureChip(
+                icon = Icons.Rounded.Memory,
+                label = "Compact Memory",
+                active = false,
+                accent = CyberCyan,
+                testTagName = "chat_compact_memory_chip",
+                onClick = {
+                    if (isBrainBusy) {
+                        localNotice = "Brain busy — wait for active task before compacting memory."
+                    } else {
+                        onSendPrompt("/compact")
+                    }
+                }
+            )
+            ChatFeatureChip(
                 icon = Icons.Rounded.Terminal,
                 label = "Audit Workspace",
                 active = false,
@@ -391,6 +407,45 @@ fun AiChatScreen(
                     inputText = "Draft a Cordis Lua wrapper plugin for inspecting JSON payloads."
                 }
             )
+        }
+
+        if (brainDiagnostics.promptCacheStatus != null || brainDiagnostics.compactorStatus != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                brainDiagnostics.promptCacheStatus?.let { status ->
+                    Surface(
+                        color = CyberCyan.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyberCyan,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                brainDiagnostics.compactorStatus?.let { status ->
+                    Surface(
+                        color = accent.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
         }
 
         if (!isOfflineMode) {
@@ -881,13 +936,15 @@ private fun ChatFeatureChip(
     label: String,
     active: Boolean,
     accent: Color,
+    testTagName: String? = null,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
         color = if (active) accent.copy(alpha = 0.18f) else CyberSurfaceCard,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, if (active) accent else accent.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, if (active) accent else accent.copy(alpha = 0.35f)),
+        modifier = if (testTagName != null) Modifier.testTag(testTagName) else Modifier
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

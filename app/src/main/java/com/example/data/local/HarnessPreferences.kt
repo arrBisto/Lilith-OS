@@ -49,6 +49,7 @@ data class HarnessSettingsState(
     val activeProjectId: String = "lilith_core",
     val soulPreset: String = "velvet-vixen",
     val witMode: String = "Dark Humor",
+    val avatarVoiceId: String = "female",
     val lilithNsfwEnabled: Boolean = false,
     val selectedAvatarPath: String = "",
     val autoLaunchBrainOnStartup: Boolean = true,
@@ -91,6 +92,7 @@ class HarnessPreferences(private val context: Context) {
         val ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
         val SOUL_PRESET = stringPreferencesKey("soul_preset")
         val WIT_MODE = stringPreferencesKey("wit_mode")
+        val AVATAR_VOICE_ID = stringPreferencesKey("avatar_voice_id")
         val LILITH_NSFW = booleanPreferencesKey("lilith_nsfw")
         val SELECTED_AVATAR_PATH = stringPreferencesKey("selected_avatar_path")
         val AUTO_LAUNCH_BRAIN = booleanPreferencesKey("auto_launch_brain")
@@ -134,6 +136,7 @@ class HarnessPreferences(private val context: Context) {
             activeProjectId = prefs[Keys.ACTIVE_PROJECT_ID] ?: "lilith_core",
             soulPreset = prefs[Keys.SOUL_PRESET] ?: "velvet-vixen",
             witMode = prefs[Keys.WIT_MODE] ?: "Dark Humor",
+            avatarVoiceId = prefs[Keys.AVATAR_VOICE_ID] ?: "female",
             lilithNsfwEnabled = prefs[Keys.LILITH_NSFW] ?: false,
             selectedAvatarPath = prefs[Keys.SELECTED_AVATAR_PATH] ?: "",
             autoLaunchBrainOnStartup = prefs[Keys.AUTO_LAUNCH_BRAIN] ?: true,
@@ -189,6 +192,7 @@ class HarnessPreferences(private val context: Context) {
     suspend fun setActiveProjectId(projectId: String) = update { it[Keys.ACTIVE_PROJECT_ID] = projectId }
     suspend fun setSoulPreset(preset: String) = update { it[Keys.SOUL_PRESET] = preset }
     suspend fun setWitMode(witMode: String) = update { it[Keys.WIT_MODE] = witMode }
+    suspend fun setAvatarVoiceId(voiceId: String) = update { it[Keys.AVATAR_VOICE_ID] = voiceId }
     suspend fun setLilithNsfwEnabled(enabled: Boolean) = update { it[Keys.LILITH_NSFW] = enabled }
     suspend fun setSelectedAvatarPath(path: String) = update { it[Keys.SELECTED_AVATAR_PATH] = path }
     suspend fun setAutoLaunchBrainOnStartup(enabled: Boolean) = update { it[Keys.AUTO_LAUNCH_BRAIN] = enabled }

@@ -40,6 +40,45 @@ data class BrainAttachmentPayload(
     val textSnippet: String
 )
 
+data class AvatarVoiceOption(
+    val voiceGender: String,
+    val speakerId: Int,
+    val displayLabel: String,
+    val codeLabel: String,
+    val isMale: Boolean
+)
+
+object AvatarVoiceCatalog {
+    val options: List<AvatarVoiceOption> = listOf(
+        AvatarVoiceOption("female", 0, "Female (Standard)", "af", isMale = false),
+        AvatarVoiceOption("af_bella", 1, "Bella (US)", "af_bella", isMale = false),
+        AvatarVoiceOption("af_nicole", 2, "Nicole (US)", "af_nicole", isMale = false),
+        AvatarVoiceOption("af_sarah", 3, "Sarah (US)", "af_sarah", isMale = false),
+        AvatarVoiceOption("af_sky", 4, "Sky (US)", "af_sky", isMale = false),
+        AvatarVoiceOption("bf_emma", 5, "Emma (UK)", "bf_emma", isMale = false),
+        AvatarVoiceOption("bf_isabella", 6, "Isabella (UK)", "bf_isabella", isMale = false),
+        AvatarVoiceOption("male", 7, "Male (Adam US)", "am_adam", isMale = true),
+        AvatarVoiceOption("am_michael", 8, "Michael (US)", "am_michael", isMale = true),
+        AvatarVoiceOption("bm_george", 9, "George (UK)", "bm_george", isMale = true),
+        AvatarVoiceOption("bm_lewis", 10, "Lewis (UK)", "bm_lewis", isMale = true)
+    )
+
+    fun resolve(voiceIdOrGender: String?): AvatarVoiceOption {
+        val normalized = voiceIdOrGender?.trim().orEmpty()
+        return options.firstOrNull {
+            it.voiceGender.equals(normalized, ignoreCase = true) ||
+                it.codeLabel.equals(normalized, ignoreCase = true)
+        } ?: options.first()
+    }
+}
+
+data class BrainDiagnosticsStatus(
+    val promptCacheStatus: String? = null,
+    val promptCacheUpdatedMs: Long = 0L,
+    val compactorStatus: String? = null,
+    val compactorUpdatedMs: Long = 0L
+)
+
 @JsonClass(generateAdapter = true)
 data class BrainInferRequestEnvelope(
     val type: String = "INFER_REQUEST",
@@ -55,6 +94,8 @@ data class BrainInferRequestEnvelope(
     val harnessTab: String = "agent_chat",
     val soulPreset: String = "velvet-vixen",
     val witMode: String = "Dark Humor",
+    val voiceGender: String = "female",
+    val ttsSpeakerId: Int = 0,
     val lilithNsfw: Boolean = false,
     val unrestrictedMode: Boolean = false,
     val activeProjectName: String = "",

@@ -26,6 +26,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -94,6 +96,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.data.ai.BrainDiagnosticsStatus
 import com.example.data.ai.TtsAudioFrameEvent
 import com.example.data.ai.TtsClauseEvent
 import com.example.data.local.BotPersonaEntity
@@ -178,6 +181,7 @@ fun AgentChatScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -195,7 +199,20 @@ fun AgentChatScreen(
                     modifier = Modifier.testTag("mode_chip_${m.lowercase()}")
                 )
             }
-            Spacer(modifier = Modifier.weight(1f))
+            FilterChip(
+                selected = false,
+                onClick = {
+                    if (!isBrainBusy) {
+                        onSendPrompt("/compact")
+                    }
+                },
+                label = { Text("Compact", style = MaterialTheme.typography.labelSmall) },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = CyberCyan.copy(alpha = 0.12f),
+                    labelColor = CyberCyan
+                ),
+                modifier = Modifier.testTag("agent_compact_memory_chip")
+            )
             Surface(
                 onClick = { showCommandPalette = !showCommandPalette },
                 color = CyberSurfaceCard,
@@ -229,7 +246,16 @@ fun AgentChatScreen(
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("COMMAND PALETTE", style = MaterialTheme.typography.labelSmall, color = accent)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        QuickPaletteChip("/compact", CyberCyan) {
+                            if (!isBrainBusy) {
+                                onSendPrompt("/compact")
+                            }
+                            showCommandPalette = false
+                        }
                         QuickPaletteChip("/rea inspect libbridge.so", accent) {
                             onModeChange("REA")
                             onSendPrompt("Inspect ELF exports and seccomp boundary in src/ipc_bridge.cpp")
@@ -924,6 +950,7 @@ fun TerminalScreen(
     distro: String,
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
+    brainDiagnostics: BrainDiagnosticsStatus = BrainDiagnosticsStatus(),
     onHomeClick: () -> Unit,
     onToggleNet: () -> Unit,
     onExecuteCommand: (String) -> Unit
@@ -983,11 +1010,52 @@ fun TerminalScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("ls", "seccomp-status", "rea --status", "craft --version").forEach { quick ->
+            listOf("brain-logs", "ls", "seccomp-status", "rea --status", "craft --version").forEach { quick ->
                 QuickPaletteChip(quick, accent) { onExecuteCommand(quick) }
+            }
+        }
+
+        if (brainDiagnostics.promptCacheStatus != null || brainDiagnostics.compactorStatus != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .testTag("terminal_brain_diagnostics_chips"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                brainDiagnostics.promptCacheStatus?.let { status ->
+                    Surface(
+                        color = CyberCyan.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyberCyan,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                brainDiagnostics.compactorStatus?.let { status ->
+                    Surface(
+                        color = accent.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
         }
 

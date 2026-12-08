@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
             val telemetry by vm.telemetry.collectAsStateWithLifecycle()
             val isBrainBusy by vm.isBrainBusy.collectAsStateWithLifecycle()
             val brainStatus by vm.brainStatusLabel.collectAsStateWithLifecycle()
+            val brainDiagnostics by vm.brainDiagnostics.collectAsStateWithLifecycle()
             val statusBanner by vm.statusBanner.collectAsStateWithLifecycle()
             val pendingActionRequest by vm.pendingActionRequest.collectAsStateWithLifecycle()
 
@@ -150,6 +151,7 @@ class MainActivity : ComponentActivity() {
                                             allowDeviceActions = settings.allowDeviceActions,
                                             telemetry = telemetry,
                                             isBrainBusy = isBrainBusy,
+                                            brainDiagnostics = brainDiagnostics,
                                             onHomeClick = vm::navigateToDashboard,
                                             onSelectModel = vm::selectChatModel,
                                             onSwitchOfflineOnline = vm::switchOnlineOfflineMode,
@@ -251,6 +253,7 @@ class MainActivity : ComponentActivity() {
                                             ttsAudioFrames = ttsAudioFrames,
                                             soulPreset = settings.soulPreset,
                                             witMode = settings.witMode,
+                                            avatarVoiceId = settings.avatarVoiceId,
                                             lilithNsfwEnabled = settings.lilithNsfwEnabled,
                                             screenOnEnabled = settings.screenOnVoiceAvatar,
                                             isBrainBusy = isBrainBusy,
@@ -263,6 +266,7 @@ class MainActivity : ComponentActivity() {
                                             onPrewarmVoice = vm::prewarmVoice,
                                             onSelectSoulPreset = vm::setSoulPreset,
                                             onSelectWitMode = vm::setWitMode,
+                                            onSelectAvatarVoice = vm::setAvatarVoiceId,
                                             onToggleLilithNsfw = vm::setLilithNsfwEnabled,
                                             onToggleOpenVoiceChat = vm::setOpenVoiceChat,
                                             onSetTtsSpeaking = vm::setAvatarTtsSpeaking,
@@ -325,6 +329,7 @@ class MainActivity : ComponentActivity() {
                                             distro = settings.prootDistro,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
+                                            brainDiagnostics = brainDiagnostics,
                                             onHomeClick = vm::navigateToDashboard,
                                             onToggleNet = vm::toggleSandboxNetwork,
                                             onExecuteCommand = vm::executeTerminalCommand
@@ -454,6 +459,7 @@ class MainActivity : ComponentActivity() {
                                             vaultEntries = vaultEntries,
                                             keystoreStatus = vm.keystoreStatus(),
                                             brainConnectionState = brainConnectionState,
+                                            brainDiagnostics = brainDiagnostics,
                                             githubAuthState = githubAuthState,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,

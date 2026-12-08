@@ -11,9 +11,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiRepository
 import com.example.data.ai.AiRequestContext
+import com.example.data.ai.AvatarVoiceCatalog
 import com.example.data.ai.BrainActionRequest
 import com.example.data.ai.BrainActionResponseOutbound
 import com.example.data.ai.BrainConnectionState
+import com.example.data.ai.BrainDiagnosticsStatus
 import com.example.data.ai.BrainGeneratedImageEvent
 import com.example.data.ai.BrainHarnessHooks
 import com.example.data.ai.BrainLinkStatus
@@ -206,6 +208,9 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     private val _brainStatusLabel = MutableStateFlow("IDLE // HEARTBEAT NOMINAL")
     val brainStatusLabel: StateFlow<String> = _brainStatusLabel.asStateFlow()
+
+    private val _brainDiagnostics = MutableStateFlow(BrainDiagnosticsStatus())
+    val brainDiagnostics: StateFlow<BrainDiagnosticsStatus> = _brainDiagnostics.asStateFlow()
 
     private val _streamingReply = MutableStateFlow("")
     val streamingReply: StateFlow<String> = _streamingReply.asStateFlow()
@@ -775,7 +780,9 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                         "kokoro-tts" to listOf(File(dataDir, "kokoro-en-v0_19"), File(dataDir, "tts/kokoro-en-v0_19")),
                         "silero_vad.onnx" to listOf(File(dataDir, "silero_vad.onnx"), File(dataDir, "vad/silero_vad.onnx")),
                         "sqlite-vec" to listOf(File(dataDir, "sqlite-vec"), File(dataDir, "lib/vec0.so")),
-                        "tree-sitter" to listOf(File(dataDir, "tree-sitter"), File(dataDir, "lib/libtree-sitter.so"))
+                        "tree-sitter" to listOf(File(dataDir, "tree-sitter"), File(dataDir, "lib/libtree-sitter.so")),
+                        "godot_blender_rag.jsonl" to listOf(File(dataDir, "rag/godot_blender_rag.jsonl")),
+                        "blender-skills" to listOf(File(dataDir, "skills/blender-skills"))
                     )
                     val modelsDir = File(
                         currentSettings.modelsDirUri.takeIf { it.startsWith("/") }
@@ -1110,6 +1117,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+        val voiceOption = AvatarVoiceCatalog.resolve(currentSettings.avatarVoiceId)
         val reqContext = AiRequestContext(
             requestId = activeRequestId,
             prompt = prompt,
@@ -1128,6 +1136,8 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             harnessTab = resolvedHarnessTab,
             soulPreset = currentSettings.soulPreset,
             witMode = currentSettings.witMode,
+            voiceGender = voiceOption.voiceGender,
+            ttsSpeakerId = voiceOption.speakerId,
             lilithNsfw = currentSettings.lilithNsfwEnabled,
             activeProjectName = currentProject.name,
             workspaceRoot = currentProject.rootPath,
@@ -2109,6 +2119,14 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             _statusBanner.value = "Avatar Wit Mode: $witMode"
         }
     }
+    fun setAvatarVoiceId(voiceId: String) {
+        haptic()
+        val option = AvatarVoiceCatalog.resolve(voiceId)
+        viewModelScope.launch {
+            prefs.setAvatarVoiceId(option.voiceGender)
+            _statusBanner.value = "Avatar Voice: ${option.displayLabel} (${option.codeLabel})"
+        }
+    }
     fun setLilithNsfwEnabled(enabled: Boolean) {
         haptic(heavy = enabled)
         viewModelScope.launch {
@@ -2435,6 +2453,25 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         return BrainHarnessHooks(
             onTaskSignal = { signal, detail ->
                 _brainStatusLabel.value = "$signal // $detail".take(64)
+                if (signal == "TASK_HEARTBEAT") {
+                    val trimmed = detail.trim()
+                    val now = System.currentTimeMillis()
+                    when {
+                        trimmed.startsWith("Prompt Cache HIT", ignoreCase = true) -> {
+                            _brainDiagnostics.value = _brainDiagnostics.value.copy(
+                                promptCacheStatus = trimmed,
+                                promptCacheUpdatedMs = now
+                            )
+                        }
+                        trimmed.startsWith("Memory Compactor", ignoreCase = true) ||
+                            trimmed.startsWith("Rolling Auto-Compactor", ignoreCase = true) -> {
+                            _brainDiagnostics.value = _brainDiagnostics.value.copy(
+                                compactorStatus = trimmed,
+                                compactorUpdatedMs = now
+                            )
+                        }
+                    }
+                }
             },
             onVaultRequest = { alias ->
                 vault.decryptSecret(alias)

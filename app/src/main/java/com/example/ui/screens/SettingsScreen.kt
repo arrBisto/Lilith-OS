@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.example.data.ai.BrainConnectionState
+import com.example.data.ai.BrainDiagnosticsStatus
 import com.example.data.ai.BrainLinkStatus
 import com.example.data.local.DirectiveRuleEntity
 import com.example.data.local.HarnessSettingsState
@@ -109,6 +110,7 @@ import com.example.data.local.VaultSecretEntry
 import com.example.ui.GitHubAuthState
 import com.example.ui.components.LilithTopBar
 import com.example.ui.model.HarnessTab
+import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberDanger
 import com.example.ui.theme.CyberSurfaceCard
 import com.example.ui.theme.CyberSurfaceElevated
@@ -129,6 +131,7 @@ fun SettingsScreen(
     vaultEntries: List<VaultSecretEntry>,
     keystoreStatus: KeystoreStatus,
     brainConnectionState: BrainConnectionState,
+    brainDiagnostics: BrainDiagnosticsStatus = BrainDiagnosticsStatus(),
     githubAuthState: GitHubAuthState,
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
@@ -488,6 +491,44 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            }
+                            if (brainDiagnostics.promptCacheStatus != null || brainDiagnostics.compactorStatus != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .testTag("settings_brain_diagnostics_chips"),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    brainDiagnostics.promptCacheStatus?.let { status ->
+                                        Surface(
+                                            color = CyberCyan.copy(alpha = 0.12f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.45f))
+                                        ) {
+                                            Text(
+                                                text = status,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CyberCyan,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    brainDiagnostics.compactorStatus?.let { status ->
+                                        Surface(
+                                            color = accent.copy(alpha = 0.12f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+                                        ) {
+                                            Text(
+                                                text = status,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = accent,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             var socketDraft by remember(settings.udsSocketName) { mutableStateOf(settings.udsSocketName) }

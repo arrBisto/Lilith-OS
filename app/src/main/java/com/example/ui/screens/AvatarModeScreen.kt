@@ -105,6 +105,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.data.ai.AvatarVoiceCatalog
 import com.example.data.ai.TtsAudioFrameEvent
 import com.example.data.ai.TtsClauseEvent
 import com.example.data.local.ModelConfigEntity
@@ -136,6 +137,7 @@ fun AvatarModeScreen(
     ttsAudioFrames: List<TtsAudioFrameEvent> = emptyList(),
     soulPreset: String,
     witMode: String,
+    avatarVoiceId: String = "female",
     lilithNsfwEnabled: Boolean = false,
     screenOnEnabled: Boolean,
     isBrainBusy: Boolean,
@@ -148,6 +150,7 @@ fun AvatarModeScreen(
     onPrewarmVoice: () -> Unit,
     onSelectSoulPreset: (String) -> Unit,
     onSelectWitMode: (String) -> Unit,
+    onSelectAvatarVoice: (String) -> Unit = {},
     onToggleLilithNsfw: (Boolean) -> Unit = {},
     onToggleOpenVoiceChat: (Boolean) -> Unit,
     onSetTtsSpeaking: (Boolean) -> Unit,
@@ -207,6 +210,7 @@ fun AvatarModeScreen(
     var aiModelMenuExpanded by remember { mutableStateOf(false) }
     var soulMenuExpanded by remember { mutableStateOf(false) }
     var witMenuExpanded by remember { mutableStateOf(false) }
+    var voiceMenuExpanded by remember { mutableStateOf(false) }
 
     val recognitionAvailable = remember {
         SpeechRecognizer.isRecognitionAvailable(context)
@@ -931,6 +935,7 @@ fun AvatarModeScreen(
 
                         Column(
                             modifier = Modifier
+                                .weight(1f, fill = false)
                                 .verticalScroll(rememberScrollState())
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1196,6 +1201,18 @@ fun AvatarModeScreen(
                             }
                         }
 
+                        val soulPresetOptions = remember {
+                            listOf(
+                                "velvet-vixen" to "Velvet Vixen",
+                                "sassy-diva" to "Sassy",
+                                "unfiltered-bestie" to "Unfiltered Bestie",
+                                "lilith-core" to "Lilith Core",
+                                "tactical-coder" to "Tactical Coder"
+                            )
+                        }
+                        val activeSoulLabel = soulPresetOptions.firstOrNull { it.first == soulPreset }?.second ?: soulPreset
+                        val selectedVoice = remember(avatarVoiceId) { AvatarVoiceCatalog.resolve(avatarVoiceId) }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1209,7 +1226,7 @@ fun AvatarModeScreen(
                                     onClick = { soulMenuExpanded = true },
                                     label = {
                                         Text(
-                                            text = "Soul: $soulPreset",
+                                            text = "Soul: $activeSoulLabel",
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -1223,12 +1240,22 @@ fun AvatarModeScreen(
                                     onDismissRequest = { soulMenuExpanded = false },
                                     modifier = Modifier.background(CyberSurfaceCard)
                                 ) {
-                                    listOf("velvet-vixen", "unfiltered-bestie", "lilith-core", "tactical-coder").forEach { preset ->
+                                    soulPresetOptions.forEach { (presetId, label) ->
                                         DropdownMenuItem(
-                                            text = { Text(preset) },
+                                            leadingIcon = {
+                                                if (presetId == soulPreset) {
+                                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                                                }
+                                            },
+                                            text = {
+                                                Text(
+                                                    text = label,
+                                                    color = if (presetId == soulPreset) accent else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
                                             onClick = {
                                                 soulMenuExpanded = false
-                                                onSelectSoulPreset(preset)
+                                                onSelectSoulPreset(presetId)
                                             }
                                         )
                                     }
@@ -1259,15 +1286,101 @@ fun AvatarModeScreen(
                                     onDismissRequest = { witMenuExpanded = false },
                                     modifier = Modifier.background(CyberSurfaceCard)
                                 ) {
-                                    listOf("Dark Humor", "Blunt Profanity", "Dirty Tease", "Dry Sarcasm").forEach { wit ->
+                                    listOf("Dark Humor", "Blunt Profanity", "Dirty Tease", "Dry Sarcasm", "Sassy").forEach { wit ->
                                         DropdownMenuItem(
-                                            text = { Text(wit) },
+                                            leadingIcon = {
+                                                if (wit == witMode) {
+                                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = CyberCyan, modifier = Modifier.size(16.dp))
+                                                }
+                                            },
+                                            text = {
+                                                Text(
+                                                    text = wit,
+                                                    color = if (wit == witMode) CyberCyan else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
                                             onClick = {
                                                 witMenuExpanded = false
                                                 onSelectWitMode(wit)
                                             }
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        // Avatar Voice Selector (Kokoro speakerId 0-10)
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                onClick = { voiceMenuExpanded = true },
+                                color = CyberSurfaceElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("avatar_voice_dropdown")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.RecordVoiceOver,
+                                            contentDescription = null,
+                                            tint = CyberCyan,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Voice: ${selectedVoice.displayLabel} (${selectedVoice.codeLabel})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select Avatar Voice", tint = CyberCyan)
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = voiceMenuExpanded,
+                                onDismissRequest = { voiceMenuExpanded = false },
+                                modifier = Modifier.background(CyberSurfaceCard)
+                            ) {
+                                AvatarVoiceCatalog.options.forEach { option ->
+                                    val isSelected = option.voiceGender.equals(selectedVoice.voiceGender, ignoreCase = true)
+                                    DropdownMenuItem(
+                                        leadingIcon = {
+                                            if (isSelected) {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, tint = CyberCyan, modifier = Modifier.size(16.dp))
+                                            }
+                                        },
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = option.displayLabel,
+                                                    color = if (isSelected) CyberCyan else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "${if (option.isMale) "Male" else "Female"} • ${option.codeLabel} (speakerId=${option.speakerId})",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            voiceMenuExpanded = false
+                                            onSelectAvatarVoice(option.voiceGender)
+                                        }
+                                    )
                                 }
                             }
                         }
