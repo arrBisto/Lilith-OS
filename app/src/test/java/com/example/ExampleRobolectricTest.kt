@@ -306,4 +306,31 @@ class ExampleRobolectricTest {
     assertEquals("#!/system/bin/sh\necho v2\n", dest.readText())
     tempDir.deleteRecursively()
   }
+
+  @Test
+  fun `cloud llm client resolves openrouter key case-insensitively and falls back for cloud models`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val vault = com.example.data.local.KeystoreVaultManager(context)
+    vault.deleteSecret("OPENROUTER_API_KEY")
+    vault.deleteSecret("GEMINI_API_KEY")
+
+    val client = com.example.data.ai.CloudLlmClient(vault)
+    val missing = client.resolveProviderAndKey("openrouter:auto")
+    assertEquals(true, missing is com.example.data.ai.CloudLlmClient.Resolution.MissingKey)
+
+    vault.saveSecret("openrouter_api_key", "sk-or-v1-test-token-1234")
+    assertEquals("sk-or-v1-test-token-1234", vault.decryptSecret("OPENROUTER_API_KEY"))
+
+    val openRouterReady = client.resolveProviderAndKey("openrouter:auto")
+        as com.example.data.ai.CloudLlmClient.Resolution.Ready
+    assertEquals(com.example.data.ai.OnlineProvider.OPENROUTER, openRouterReady.provider)
+    assertEquals("openrouter/auto", openRouterReady.resolvedModelId)
+
+    val geminiViaOpenRouter = client.resolveProviderAndKey("gemini-2.5-flash")
+        as com.example.data.ai.CloudLlmClient.Resolution.Ready
+    assertEquals(com.example.data.ai.OnlineProvider.OPENROUTER, geminiViaOpenRouter.provider)
+    assertEquals("google/gemini-2.5-flash", geminiViaOpenRouter.resolvedModelId)
+
+    vault.deleteSecret("openrouter_api_key")
+  }
 }

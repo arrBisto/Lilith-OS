@@ -96,11 +96,16 @@ private object FilamentRuntimeSupport {
     }
 }
 
-private data class LoadedAvatarAsset(
-    val bytes: ByteArray,
+private class LoadedAvatarAsset(
+    val directBuffer: ByteBuffer,
     val isBinaryGlb: Boolean,
     val baseDir: File?
 )
+
+private class MorphChannelHolder {
+    @Volatile
+    var channels: List<MorphChannel> = emptyList()
+}
 
 private data class MorphChannel(
     val instance: Int,
@@ -257,7 +262,8 @@ private fun FilamentGlbSurface(
     onFailure: (String) -> Unit
 ) {
     var viewerHolder by remember { mutableStateOf<ModelViewer?>(null) }
-    var morphChannels by remember { mutableStateOf<List<MorphChannel>>(emptyList()) }
+    var surfaceViewHolder by remember { mutableStateOf<SurfaceView?>(null) }
+    val morphHolder = remember { MorphChannelHolder() }
     var healthyReported by remember(asset) { mutableStateOf(false) }
 
     val baseRootTransform = remember { FloatArray(16) }
@@ -270,7 +276,6 @@ private fun FilamentGlbSurface(
     val speakingState by rememberUpdatedState(isSpeakingOrSyncing)
     val listeningState by rememberUpdatedState(isMicListening)
     val latestEmotionTag by rememberUpdatedState(emotionTag)
-    val latestMorphChannels by rememberUpdatedState(morphChannels)
     val latestZoomScale by rememberUpdatedState(zoomScale)
     val latestOnZoomScaleChange by rememberUpdatedState(onZoomScaleChange)
     val latestOnRenderHealthy by rememberUpdatedState(onRenderHealthy)
@@ -305,6 +310,8 @@ private fun FilamentGlbSurface(
             override fun doFrame(frameTimeNanos: Long) {
                 choreographer.postFrameCallback(this)
                 val mv = viewerHolder ?: return
+                val sv = surfaceViewHolder ?: return
+                if (!sv.holder.surface.isValid) return
                 runCatching {
                     val elapsedSec = ((frameTimeNanos - startTimeNanos) / 1_000_000_000.0).toFloat()
                     mv.animator?.let { anim ->
@@ -314,8 +321,8 @@ private fun FilamentGlbSurface(
                             anim.updateBoneMatrices()
                         }
                     }
-                    val channels = latestMorphChannels
-                    if (channels.isNotEmpty()) {
+                    val channels = morphHolder.channels
+                    if (channels.isNotEmpty() && mv.asset != null) {
                         applyFacialMorphFrame(
                             mv = mv,
                             channels = channels,
@@ -330,9 +337,39 @@ private fun FilamentGlbSurface(
                         latestOnRenderHealthy()
                     }
                 }.onFailure { err ->
+                    morphHolder.channels = emptyList()
                     latestOnFailure(err.message ?: "Filament frame render failed")
                 }
             }
+        }
+    }
+
+    LaunchedEffect(asset, viewerHolder) {
+        val mv = viewerHolder ?: return@LaunchedEffect
+        runCatching {
+            morphHolder.channels = emptyList()
+            hasBaseRootTransform = false
+            modelPanOffset.fill(0f)
+            mv.destroyModel()
+            val buf = asset.directBuffer.duplicate().apply { rewind() }
+            if (asset.isBinaryGlb) {
+                mv.loadModelGlb(buf)
+            } else {
+                mv.loadModelGltf(buf) { uri ->
+                    resolveGltfResourceBuffer(uri, asset.baseDir)
+                }
+            }
+            if (mv.asset == null) {
+                error("Filament could not parse 3D model")
+            }
+            mv.transformToUnitCube()
+            captureBaseRootTransform(mv)
+            mv.cameraFocalLength = (28f * latestZoomScale).coerceIn(12f, 96f)
+            morphHolder.channels = extractMorphChannels(mv)
+        }.onFailure { err ->
+            morphHolder.channels = emptyList()
+            hasBaseRootTransform = false
+            latestOnFailure(err.message ?: "3D avatar load failed")
         }
     }
 
@@ -360,10 +397,12 @@ private fun FilamentGlbSurface(
         choreographer.postFrameCallback(frameCallback)
         onDispose {
             choreographer.removeFrameCallback(frameCallback)
-            morphChannels = emptyList()
+            morphHolder.channels = emptyList()
             hasBaseRootTransform = false
-            runCatching { viewerHolder?.destroyModel() }
+            val mv = viewerHolder
             viewerHolder = null
+            surfaceViewHolder = null
+            runCatching { mv?.destroyModel() }
         }
     }
 
@@ -373,6 +412,7 @@ private fun FilamentGlbSurface(
             .testTag("filament_surface_view"),
         factory = { ctx ->
             SurfaceView(ctx).apply {
+                surfaceViewHolder = this
                 var activeViewer: ModelViewer? = null
                 var wasMultiTouch = false
                 var prevMidX = 0f
@@ -461,37 +501,6 @@ private fun FilamentGlbSurface(
                     true
                 }
             }
-        },
-        update = {
-            val mv = viewerHolder ?: return@AndroidView
-            runCatching {
-                morphChannels = emptyList()
-                hasBaseRootTransform = false
-                modelPanOffset.fill(0f)
-                mv.destroyModel()
-                val directBuf = ByteBuffer.allocateDirect(asset.bytes.size).apply {
-                    put(asset.bytes)
-                    flip()
-                }
-                if (asset.isBinaryGlb) {
-                    mv.loadModelGlb(directBuf)
-                } else {
-                    mv.loadModelGltf(directBuf) { uri ->
-                        resolveGltfResourceBuffer(uri, asset.baseDir)
-                    }
-                }
-                if (mv.asset == null) {
-                    error("Filament could not parse 3D model")
-                }
-                mv.transformToUnitCube()
-                captureBaseRootTransform(mv)
-                mv.cameraFocalLength = (28f * latestZoomScale).coerceIn(12f, 96f)
-                morphChannels = extractMorphChannels(mv)
-            }.onFailure { err ->
-                morphChannels = emptyList()
-                hasBaseRootTransform = false
-                latestOnFailure(err.message ?: "3D avatar load failed")
-            }
         }
     )
 }
@@ -505,9 +514,9 @@ private fun extractMorphChannels(mv: ModelViewer): List<MorphChannel> {
         val instance = rm.getInstance(entity)
         if (instance == 0) continue
         val count = rm.getMorphTargetCount(instance)
-        if (count <= 0) continue
-        val names = runCatching { loaded.getMorphTargetNames(entity) }.getOrNull() ?: emptyArray()
-        val lowerNames = names.map { it.lowercase(Locale.US) }
+        if (count <= 0 || count > 2048) continue
+        val names = runCatching { loaded.getMorphTargetNames(entity) }.getOrNull().orEmpty()
+        val lowerNames = names.mapNotNull { it?.lowercase(Locale.US) }
 
         fun findIdx(vararg keys: String): Int {
             return lowerNames.indexOfFirst { name ->
@@ -780,29 +789,88 @@ private fun ComposeHologramFallbackRig(
 private fun loadAvatarAsset(context: Context, source: String): LoadedAvatarAsset? {
     return runCatching {
         var baseDir: File? = null
-        val bytes = when {
+        val directBuffer = when {
             source.startsWith("content://") -> {
                 val uri = Uri.parse(source)
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    readStreamToDirectBuffer(stream, expectedSize = -1)
+                }
             }
             source.startsWith("file://") -> {
                 val file = File(Uri.parse(source).path.orEmpty())
                 baseDir = file.parentFile
-                if (file.exists() && file.canRead()) file.readBytes() else null
+                if (file.exists() && file.canRead()) {
+                    file.inputStream().use { stream ->
+                        readStreamToDirectBuffer(stream, expectedSize = file.length().toInt().coerceAtLeast(0))
+                    }
+                } else null
             }
             else -> {
                 val file = File(source)
                 baseDir = file.parentFile
-                if (file.exists() && file.canRead()) file.readBytes() else null
+                if (file.exists() && file.canRead()) {
+                    file.inputStream().use { stream ->
+                        readStreamToDirectBuffer(stream, expectedSize = file.length().toInt().coerceAtLeast(0))
+                    }
+                } else null
             }
         } ?: return null
 
+        val headerSize = minOf(directBuffer.remaining(), 4096)
+        val headerBytes = ByteArray(headerSize)
+        directBuffer.duplicate().apply {
+            rewind()
+            get(headerBytes, 0, headerSize)
+        }
+
         when {
-            isValidGlbHeader(bytes) -> LoadedAvatarAsset(bytes = bytes, isBinaryGlb = true, baseDir = baseDir)
-            isValidGltfJson(bytes) -> LoadedAvatarAsset(bytes = bytes, isBinaryGlb = false, baseDir = baseDir)
+            isValidGlbHeader(headerBytes) -> LoadedAvatarAsset(directBuffer = directBuffer, isBinaryGlb = true, baseDir = baseDir)
+            isValidGltfJson(headerBytes) -> LoadedAvatarAsset(directBuffer = directBuffer, isBinaryGlb = false, baseDir = baseDir)
             else -> null
         }
     }.getOrNull()
+}
+
+private fun readStreamToDirectBuffer(stream: java.io.InputStream, expectedSize: Int): ByteBuffer? {
+    if (expectedSize > 0) {
+        val buf = ByteBuffer.allocateDirect(expectedSize)
+        val chunk = ByteArray(64 * 1024)
+        while (true) {
+            val read = stream.read(chunk)
+            if (read <= 0) break
+            if (buf.remaining() < read) {
+                // Fallback if file grew during read
+                val grown = ByteBuffer.allocateDirect(buf.position() + read + 64 * 1024)
+                buf.flip()
+                grown.put(buf)
+                grown.put(chunk, 0, read)
+                val rest = stream.readBytes()
+                val total = ByteBuffer.allocateDirect(grown.position() + rest.size)
+                grown.flip()
+                total.put(grown)
+                total.put(rest)
+                total.flip()
+                return total
+            }
+            buf.put(chunk, 0, read)
+        }
+        buf.flip()
+        return buf
+    } else {
+        val baos = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(64 * 1024)
+        while (true) {
+            val read = stream.read(chunk)
+            if (read <= 0) break
+            baos.write(chunk, 0, read)
+        }
+        val raw = baos.toByteArray()
+        if (raw.isEmpty()) return null
+        return ByteBuffer.allocateDirect(raw.size).apply {
+            put(raw)
+            flip()
+        }
+    }
 }
 
 private fun resolveGltfResourceBuffer(uri: String, baseDir: File?): ByteBuffer {
@@ -810,7 +878,10 @@ private fun resolveGltfResourceBuffer(uri: String, baseDir: File?): ByteBuffer {
         val base64Part = uri.substringAfter("base64,", "")
         if (base64Part.isNotBlank()) {
             val decoded = Base64.decode(base64Part, Base64.DEFAULT)
-            return ByteBuffer.wrap(decoded)
+            return ByteBuffer.allocateDirect(decoded.size).apply {
+                put(decoded)
+                flip()
+            }
         }
     }
     if (baseDir != null && !uri.contains("..")) {
@@ -822,10 +893,12 @@ private fun resolveGltfResourceBuffer(uri: String, baseDir: File?): ByteBuffer {
             canonicalTarget.path.startsWith(canonicalBase.path + File.separator) &&
             canonicalTarget.exists() && canonicalTarget.canRead()
         ) {
-            return ByteBuffer.wrap(canonicalTarget.readBytes())
+            return canonicalTarget.inputStream().use { stream ->
+                readStreamToDirectBuffer(stream, canonicalTarget.length().toInt().coerceAtLeast(0))
+            } ?: ByteBuffer.allocateDirect(0)
         }
     }
-    return ByteBuffer.allocate(0)
+    return ByteBuffer.allocateDirect(0)
 }
 
 private fun isValidGlbHeader(bytes: ByteArray): Boolean {

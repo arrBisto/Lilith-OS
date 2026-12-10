@@ -118,6 +118,8 @@ fun AiChatScreen(
     allowDeviceActions: Boolean,
     telemetry: DeviceTelemetry,
     isBrainBusy: Boolean,
+    isBrainConnected: Boolean = false,
+    hasCloudKeyForModel: Boolean = false,
     brainDiagnostics: BrainDiagnosticsStatus = BrainDiagnosticsStatus(),
     onHomeClick: () -> Unit,
     onSelectModel: (ModelConfigEntity) -> Unit,
@@ -448,24 +450,68 @@ fun AiChatScreen(
             }
         }
 
-        if (!isOfflineMode) {
-            FirebaseOfflineNoticeBanner(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp)
-            )
-        } else {
-            Surface(
-                color = CyberSurfaceCard,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = "Local GGUF mode active (${selectedModel.name}). Responses include local RAG & Gotcha context.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accent,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        when {
+            !isOfflineMode && hasCloudKeyForModel -> {
+                Surface(
+                    color = CyberSurfaceCard,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "Cloud API active (${selectedModel?.name ?: "Online"}) • Vault key unlocked",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyberCyan,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+            !isOfflineMode && isBrainConnected -> {
+                Surface(
+                    color = CyberSurfaceCard,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "Brain UDS connected • routing ${selectedModel?.name ?: "Online"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+            !isOfflineMode -> {
+                FirebaseOfflineNoticeBanner(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+                    message = "No Vault key found for ${selectedModel?.name ?: "Online API"} — add OPENROUTER_API_KEY (or provider key) in Settings → Vault & Security."
+                )
+            }
+            isBrainConnected -> {
+                Surface(
+                    color = CyberSurfaceCard,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "Local GGUF Live via C++ Brain UDS (${selectedModel?.name}). Local RAG & Gotcha active.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+            else -> {
+                FirebaseOfflineNoticeBanner(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+                    message = "C++ Brain UDS standby for ${selectedModel?.name ?: "GGUF"} — tap Dashboard UDS badge / Settings → AI & Brain, or add OPENROUTER_API_KEY in Vault for failover."
                 )
             }
         }

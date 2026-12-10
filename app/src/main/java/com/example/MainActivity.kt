@@ -70,6 +70,41 @@ class MainActivity : ComponentActivity() {
             val brainDiagnostics by vm.brainDiagnostics.collectAsStateWithLifecycle()
             val statusBanner by vm.statusBanner.collectAsStateWithLifecycle()
             val pendingActionRequest by vm.pendingActionRequest.collectAsStateWithLifecycle()
+            val vaultEntries by vm.vault.entries.collectAsStateWithLifecycle()
+            val brainConnectionState by vm.brainConnectionState.collectAsStateWithLifecycle()
+            val models by vm.models.collectAsStateWithLifecycle()
+
+            val isBrainConnected =
+                brainConnectionState.status == com.example.data.ai.BrainLinkStatus.CONNECTED ||
+                    brainConnectionState.status == com.example.data.ai.BrainLinkStatus.STREAMING
+            val selectedModel = remember(models) {
+                models.firstOrNull { it.isSelected } ?: models.firstOrNull()
+            }
+            val hasOpenRouterKey = remember(vaultEntries) {
+                vaultEntries.any { it.alias.equals("OPENROUTER_API_KEY", ignoreCase = true) }
+            }
+            val hasAnyCloudKey = remember(vaultEntries) {
+                vaultEntries.any { entry ->
+                    com.example.data.ai.OnlineProvider.entries.any {
+                        it.alias.equals(entry.alias, ignoreCase = true)
+                    }
+                }
+            }
+            val hasCloudKeyForSelectedModel = remember(selectedModel, vaultEntries, settings.aiFailoverEnabled) {
+                val model = selectedModel
+                if (model == null) {
+                    false
+                } else if (model.provider.equals("Online API", ignoreCase = true)) {
+                    val provider = com.example.data.ai.OnlineTokenPoolManager.providerForModel(model)
+                    val hasSpecific = provider != null && vaultEntries.any {
+                        it.alias.equals(provider.alias, ignoreCase = true)
+                    }
+                    hasSpecific || hasOpenRouterKey
+                } else {
+                    settings.aiFailoverEnabled && hasAnyCloudKey
+                }
+            }
+            val isLiveInferenceReady = isBrainConnected || hasCloudKeyForSelectedModel
 
             val accentColor = remember(settings.accentHue, settings.accentSaturation, settings.accentValue) {
                 Color.hsv(
@@ -117,7 +152,6 @@ class MainActivity : ComponentActivity() {
                             }
 
                             AppScreen.Dashboard -> {
-                                val brainConnectionState by vm.brainConnectionState.collectAsStateWithLifecycle()
                                 RadialDashboardScreen(
                                     settings = settings,
                                     telemetry = telemetry,
@@ -140,7 +174,6 @@ class MainActivity : ComponentActivity() {
                                     HarnessTab.CHAT -> {
                                         val messages by vm.chatMessages.collectAsStateWithLifecycle()
                                         val streamingReply by vm.streamingReply.collectAsStateWithLifecycle()
-                                        val models by vm.models.collectAsStateWithLifecycle()
                                         val pendingAttachments by vm.pendingAttachments.collectAsStateWithLifecycle()
                                         val reasoningMode by vm.reasoningMode.collectAsStateWithLifecycle()
                                         val includeRag by vm.includeRagContext.collectAsStateWithLifecycle()
@@ -154,6 +187,8 @@ class MainActivity : ComponentActivity() {
                                             allowDeviceActions = settings.allowDeviceActions,
                                             telemetry = telemetry,
                                             isBrainBusy = isBrainBusy,
+                                            isBrainConnected = isBrainConnected,
+                                            hasCloudKeyForModel = hasCloudKeyForSelectedModel,
                                             brainDiagnostics = brainDiagnostics,
                                             onHomeClick = vm::navigateToDashboard,
                                             onSelectModel = vm::selectChatModel,
@@ -186,6 +221,7 @@ class MainActivity : ComponentActivity() {
                                             settings = settings,
                                             telemetry = telemetry,
                                             isBrainBusy = isBrainBusy,
+                                            isLiveInferenceReady = isLiveInferenceReady,
                                             onHomeClick = vm::navigateToDashboard,
                                             onModeChange = vm::setAgentMode,
                                             onSendPrompt = vm::sendAgentPrompt,
@@ -214,6 +250,7 @@ class MainActivity : ComponentActivity() {
                                             screenOnEnabled = settings.screenOnVoiceAvatar,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
+                                            isLiveInferenceReady = isLiveInferenceReady,
                                             onHomeClick = vm::navigateToDashboard,
                                             onToggleMic = vm::toggleVoiceListening,
                                             onUpdateVoiceState = vm::updateVoiceListeningState,
@@ -231,7 +268,6 @@ class MainActivity : ComponentActivity() {
                                     HarnessTab.AVATAR -> {
                                         val avatarUri by vm.avatarModelUri.collectAsStateWithLifecycle()
                                         val availableAvatars by vm.availableAvatarPaths.collectAsStateWithLifecycle()
-                                        val models by vm.models.collectAsStateWithLifecycle()
                                         val lipSync by vm.isAvatarLipSyncing.collectAsStateWithLifecycle()
                                         val isOpenVoiceChat by vm.isOpenVoiceChat.collectAsStateWithLifecycle()
                                         val isTtsSpeaking by vm.isAvatarTtsSpeaking.collectAsStateWithLifecycle()
@@ -261,6 +297,7 @@ class MainActivity : ComponentActivity() {
                                             screenOnEnabled = settings.screenOnVoiceAvatar,
                                             isBrainBusy = isBrainBusy,
                                             isThermalThrottled = telemetry.isThermalThrottled,
+                                            isLiveInferenceReady = isLiveInferenceReady,
                                             onHomeClick = vm::navigateToDashboard,
                                             onPickAvatarUri = vm::setAvatarModelUri,
                                             onSelectAvatarPath = vm::selectAvatarPath,
@@ -372,7 +409,6 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     HarnessTab.MODELS -> {
-                                        val models by vm.models.collectAsStateWithLifecycle()
                                         val onlineTokenPool by vm.onlineTokenPool.collectAsStateWithLifecycle()
                                         ModelsScreen(
                                             models = models,
@@ -455,10 +491,7 @@ class MainActivity : ComponentActivity() {
                                     HarnessTab.SETTINGS -> {
                                         val profiles by vm.profiles.collectAsStateWithLifecycle()
                                         val directives by vm.directives.collectAsStateWithLifecycle()
-                                        val models by vm.models.collectAsStateWithLifecycle()
                                         val plugins by vm.plugins.collectAsStateWithLifecycle()
-                                        val vaultEntries by vm.vault.entries.collectAsStateWithLifecycle()
-                                        val brainConnectionState by vm.brainConnectionState.collectAsStateWithLifecycle()
                                         val githubAuthState by vm.githubAuthState.collectAsStateWithLifecycle()
                                         val onlineTokenPool by vm.onlineTokenPool.collectAsStateWithLifecycle()
                                         SettingsScreen(

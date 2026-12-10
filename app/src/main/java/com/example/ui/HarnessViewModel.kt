@@ -21,6 +21,7 @@ import com.example.data.ai.BrainHarnessHooks
 import com.example.data.ai.BrainLinkStatus
 import com.example.data.ai.BrainProcessManager
 import com.example.data.ai.ChatAttachment
+import com.example.data.ai.CloudLlmClient
 import com.example.data.ai.HybridBrainAiRepository
 import com.example.data.ai.OnlineProvider
 import com.example.data.ai.OnlineTokenPoolManager
@@ -128,8 +129,14 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     private val webActionExecutor = WebActionExecutor(appContext)
     private val udsBrainClient = UnixDomainBrainClient(appContext)
     private val onlineTokenPoolManager = OnlineTokenPoolManager()
+    private val cloudLlmClient = CloudLlmClient(vault)
     val brainConnectionState: StateFlow<BrainConnectionState> = udsBrainClient.connectionState
-    val aiRepository: AiRepository = HybridBrainAiRepository(udsBrainClient, ::buildBrainHooks)
+    val aiRepository: AiRepository = HybridBrainAiRepository(
+        udsClient = udsBrainClient,
+        hooksProvider = ::buildBrainHooks,
+        cloudLlmClient = cloudLlmClient,
+        brainDiagProvider = { brainProcessManager.logs.value.lastOrNull().orEmpty() }
+    )
 
     private val brainProcessManager = BrainProcessManager(
         context = appContext,
@@ -1124,6 +1131,19 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         val activeBot = bots.value.firstOrNull { it.isActive }
         val activeModel = models.value.firstOrNull { it.isSelected }?.id ?: "gemini-2.5-flash"
         val currentSettings = settings.value
+        val isSelectedOnlineModel = models.value.firstOrNull { it.id == activeModel }
+            ?.provider?.equals("Online API", ignoreCase = true) == true
+        if (currentSettings.udsBridgeEnabled &&
+            brainConnectionState.value.status != BrainLinkStatus.CONNECTED &&
+            !isSelectedOnlineModel
+        ) {
+            withContext(Dispatchers.IO) {
+                ensureBrainConnected(
+                    socketName = currentSettings.udsSocketName,
+                    allowAutoLaunch = currentSettings.autoLaunchBrainOnStartup
+                )
+            }
+        }
         val currentProject = workspace.activeProject.value
         val currentTab = (_currentScreen.value as? AppScreen.TabScreen)?.tab
         val resolvedHarnessTab = harnessTabOverride ?: when {
@@ -1427,8 +1447,8 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             prefs.setAvatarLoadPending(!pathOrUri.isNullOrBlank())
             prefs.setSelectedAvatarPath(pathOrUri.orEmpty())
+            _avatarModelUri.value = pathOrUri
         }
-        _avatarModelUri.value = pathOrUri
         _statusBanner.value = if (pathOrUri.isNullOrBlank()) {
             "Switched avatar to Compose Hologram fallback"
         } else {
@@ -1457,10 +1477,20 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val customDir = settings.value.avatarsDirUri
             val found = withContext(Dispatchers.IO) {
-                val results = linkedSetOf<String>()
+                val results = mutableListOf<String>()
+                val seenCanonicalLower = HashSet<String>()
+                fun addUniqueFile(file: File) {
+                    if (!file.isFile || !file.canRead()) return
+                    val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                        .lowercase(java.util.Locale.US)
+                    if (seenCanonicalLower.add(key)) {
+                        results += file.absolutePath
+                    }
+                }
+
                 val autoRigged = File("/tmp/lilith_os/avatars/rigged_avatar.glb")
-                if (autoRigged.exists() && autoRigged.canRead()) {
-                    results += autoRigged.absolutePath
+                if (autoRigged.exists()) {
+                    addUniqueFile(autoRigged)
                 }
                 val scanSpecs = buildList {
                     add(File("/storage/emulated/0/Download/vrm models") to 3)
@@ -1481,13 +1511,13 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                             .maxDepth(maxDepth)
                             .onEnter { !it.name.startsWith(".") }
                             .forEach { file ->
-                                if (file.isFile && file.extension.lowercase() in validExts) {
-                                    results += file.absolutePath
+                                if (file.isFile && file.extension.lowercase(java.util.Locale.US) in validExts) {
+                                    addUniqueFile(file)
                                 }
                             }
                     }
                 }
-                results.toList().sortedBy { it.substringAfterLast('/').lowercase() }
+                results.sortedBy { it.substringAfterLast('/').lowercase(java.util.Locale.US) }
             }
             _availableAvatarPaths.value = found
             if (_avatarModelUri.value == null && !skipAutoSelectAvatarOnce && found.isNotEmpty()) {

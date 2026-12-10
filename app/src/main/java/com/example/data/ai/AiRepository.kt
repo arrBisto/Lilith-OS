@@ -58,19 +58,25 @@ interface AiRepository {
 
 /**
  * Primary Harness Brain Router:
- * Attempts the live C++ Brain Unix Domain Socket entry point first when enabled,
- * and falls back cleanly to OfflineSampleAiRepository if no C++ daemon is listening yet.
+ * 1. Attempts the live C++ Brain Unix Domain Socket entry point first when enabled.
+ * 2. When a Cloud API model is selected (or when failover/cloud routing is active with a Vault API key),
+ *    streams directly over HTTPS via [CloudLlmClient] (OpenRouter, Gemini, OpenAI, Claude, Groq, DeepSeek).
+ * 3. Falls back cleanly to [OfflineSampleAiRepository] only when neither C++ Brain nor any Cloud key is available.
  */
 class HybridBrainAiRepository(
     private val udsClient: UnixDomainBrainClient,
     private val hooksProvider: () -> BrainHarnessHooks,
+    private val cloudLlmClient: CloudLlmClient? = null,
+    private val brainDiagProvider: () -> String = { "" },
     private val fallbackSampleRepo: OfflineSampleAiRepository = OfflineSampleAiRepository()
 ) : AiRepository {
     override val isFirebaseConnected: Boolean = false
 
     override fun streamReply(context: AiRequestContext): Flow<String> = flow {
+        val isCloudModel = isCloudModelId(context.modelId)
+        var udsUnavailableReason: String? = null
+
         if (context.udsBridgeEnabled) {
-            val isCloudModel = isCloudModelId(context.modelId)
             val resolvedSwarmMode = when {
                 context.swarmMode == "Failover" || context.swarmMode == "Hybrid" -> context.swarmMode
                 isCloudModel && context.aiFailoverEnabled -> "Failover"
@@ -125,12 +131,50 @@ class HybridBrainAiRepository(
                     emit(chunk)
                 }
                 if (streamedFromCppBrain) return@flow
-            } catch (_: BrainUdsUnavailableException) {
-                // No external C++ Brain UDS listener yet -> fall through cleanly to sample engine
+                udsUnavailableReason = "C++ Brain completed turn with empty output."
+            } catch (e: BrainUdsUnavailableException) {
+                udsUnavailableReason = e.message
             }
         }
 
-        fallbackSampleRepo.streamReply(context).collect { emit(it) }
+        // Direct Cloud LLM API route (works immediately with Vault keys such as OPENROUTER_API_KEY even without C++ UDS)
+        if (cloudLlmClient != null && (isCloudModel || context.aiFailoverEnabled)) {
+            when (val res = cloudLlmClient.resolveProviderAndKey(context.modelId)) {
+                is CloudLlmClient.Resolution.Ready -> {
+                    var streamedFromCloud = false
+                    try {
+                        cloudLlmClient.streamChat(context, res).collect { chunk ->
+                            streamedFromCloud = true
+                            emit(chunk)
+                        }
+                        if (streamedFromCloud) return@flow
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        if (streamedFromCloud) return@flow
+                        emit(
+                            "[${res.provider.displayName} API Error — ${res.resolvedModelId}]\n" +
+                                (e.message ?: "Request failed") +
+                                "\n\nCheck your ${res.provider.alias} in Settings → Vault & Security and your internet connection."
+                        )
+                        return@flow
+                    }
+                }
+
+                is CloudLlmClient.Resolution.MissingKey -> {
+                    if (isCloudModel) {
+                        emit(
+                            "[${res.providerName} Key Required]\n" +
+                                "No ${res.requiredAlias} (or OPENROUTER_API_KEY) found in Vault.\n" +
+                                "Open Settings → Vault & Security, save ${res.requiredAlias} (or OPENROUTER_API_KEY), and resend your message."
+                        )
+                        return@flow
+                    }
+                }
+            }
+        }
+
+        fallbackSampleRepo.streamReply(context, brainDiagProvider().ifBlank { udsUnavailableReason.orEmpty() })
+            .collect { emit(it) }
     }
 
     override suspend fun generateDynamicTabSchema(description: String): String {
@@ -152,13 +196,15 @@ class HybridBrainAiRepository(
 }
 
 /**
- * Sample offline implementation used when Firebase AI Logic and external C++ Brain UDS are not connected.
- * Clearly labels every output as a sample response and surfaces the connection notice.
+ * Sample offline fallback used only when neither C++ Brain UDS nor any Cloud Vault API key is connected.
+ * Clearly labels every output as a sample response and surfaces the exact connection hint.
  */
 class OfflineSampleAiRepository : AiRepository {
     override val isFirebaseConnected: Boolean = false
 
-    override fun streamReply(context: AiRequestContext): Flow<String> = flow {
+    override fun streamReply(context: AiRequestContext): Flow<String> = streamReply(context, diagnosticHint = "")
+
+    fun streamReply(context: AiRequestContext, diagnosticHint: String): Flow<String> = flow {
         val ragMatches = if (context.includeRag) {
             findRelevantRagSnippets(context.prompt, context.ragDocs)
         } else ""
@@ -197,13 +243,22 @@ class OfflineSampleAiRepository : AiRepository {
         } else {
             "${context.activeSkills.size} enabled (${context.activeSkills.take(3).joinToString(", ") { it.triggerCommand }})"
         }
+        val diagLine = if (diagnosticHint.isNotBlank()) "\nBrain Diagnostics: $diagnosticHint" else ""
+        val setupHint = if (context.modelId.endsWith(".gguf", ignoreCase = true) ||
+            context.modelId.contains("Qwen", ignoreCase = true) ||
+            context.modelId.contains("Gemma", ignoreCase = true)
+        ) {
+            "Connect C++ Brain UDS in Settings → AI & Brain (or check Terminal `brain-logs`) to run ${context.modelId} locally, or add OPENROUTER_API_KEY in Vault for cloud failover."
+        } else {
+            "Add OPENROUTER_API_KEY (or provider key) in Settings → Vault & Security, or start the C++ Brain UDS daemon."
+        }
 
         val modeBody = when (context.mode) {
             "REA" -> """
-                [SAMPLE RESPONSE — Firebase AI Logic not connected]
+                [SAMPLE RESPONSE — Brain UDS & Cloud API Offline]
                 Mode: REA (Reverse Engineer Anything via rea_wrapper.lua)
                 Bot Persona: $botName | Model: ${context.modelId}
-                ${thinkingHeader}Active Directives: $directiveSummary | Skills: $skillsSummary$thermalNote$attachmentSummary
+                ${thinkingHeader}Active Directives: $directiveSummary | Skills: $skillsSummary$thermalNote$attachmentSummary$diagLine
                 
                 Sandbox Pipeline Preview:
                 1. Dispatched to Proot Kali (`no-net`, `libseccomp` active)
@@ -212,14 +267,14 @@ class OfflineSampleAiRepository : AiRepository {
                    - Entry symbols & CFG branches cataloged
                    - Guard against Gotcha #${context.gotchas.firstOrNull()?.id ?: 1}: ${context.gotchas.firstOrNull()?.title ?: "Nominal"}
                 
-                Note: Live Gemini reasoning over REA stdout/stderr requires enabling Firebase AI Logic in AI Studio.
+                Note: $setupHint
             """.trimIndent()
 
             "Craft" -> """
-                [SAMPLE RESPONSE — Firebase AI Logic not connected]
+                [SAMPLE RESPONSE — Brain UDS & Cloud API Offline]
                 Mode: Craft Anything (linux-aarch64 binary via craft_anything.lua)
                 Bot Persona: $botName | Model: ${context.modelId}
-                ${thinkingHeader}Active Directives: $directiveSummary | Skills: $skillsSummary$thermalNote$attachmentSummary
+                ${thinkingHeader}Active Directives: $directiveSummary | Skills: $skillsSummary$thermalNote$attachmentSummary$diagLine
                 
                 Blueprint Synthesis Preview:
                 ```json
@@ -231,22 +286,17 @@ class OfflineSampleAiRepository : AiRepository {
                 }
                 ```
                 
-                Note: Live Gemini synthesis requires enabling Firebase AI Logic in AI Studio.
+                Note: $setupHint
             """.trimIndent()
 
             else -> """
-                [SAMPLE RESPONSE — Firebase AI Logic not connected]
+                [SAMPLE RESPONSE — Brain UDS & Cloud API Offline]
                 Persona: $botName (${context.modelId}) | Directives: $directiveSummary | Skills: $skillsSummary
-                ${thinkingHeader.trimEnd()}$thermalNote$attachmentSummary
+                ${thinkingHeader.trimEnd()}$thermalNote$attachmentSummary$diagLine
                 
                 Request received: "${context.prompt}"
                 ${if (ragMatches.isNotEmpty()) "\nLocal RAG Matches (${ragMatches.lines().size}):\n$ragMatches\n" else ""}
-                ```kotlin
-                // Sample harness dispatch stub (${context.modelId})
-                harness.dispatch(mode = "${context.reasoningMode}", attachments = ${context.attachments.size})
-                ```
-                
-                Note: Enable Firebase in AI Studio to connect this prompt pipeline directly to Gemini via Firebase AI Logic.
+                Note: $setupHint
             """.trimIndent()
         }
 

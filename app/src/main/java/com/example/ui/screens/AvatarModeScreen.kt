@@ -142,6 +142,7 @@ fun AvatarModeScreen(
     screenOnEnabled: Boolean,
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
+    isLiveInferenceReady: Boolean = false,
     onHomeClick: () -> Unit,
     onPickAvatarUri: (Uri?) -> Unit,
     onSelectAvatarPath: (String?) -> Unit,
@@ -1020,9 +1021,23 @@ fun AvatarModeScreen(
                                     )
                                 } else {
                                     HorizontalDivider(color = accent.copy(alpha = 0.25f))
+                                    val duplicateFilenames = remember(availableAvatarPaths) {
+                                        availableAvatarPaths
+                                            .groupingBy { it.substringAfterLast('/').lowercase(Locale.US) }
+                                            .eachCount()
+                                            .filterValues { it > 1 }
+                                            .keys
+                                    }
                                     availableAvatarPaths.forEach { path ->
                                         val shortName = path.substringAfterLast('/')
+                                        val parentName = path.substringBeforeLast('/', "").substringAfterLast('/')
+                                        val isDuplicateName = duplicateFilenames.contains(shortName.lowercase(Locale.US))
                                         val isAutoRig = path.contains("rigged_avatar.glb")
+                                        val displayLabel = when {
+                                            isAutoRig -> "Auto-Rigged: $shortName"
+                                            isDuplicateName && parentName.isNotBlank() -> "$parentName/$shortName"
+                                            else -> shortName
+                                        }
                                         DropdownMenuItem(
                                             leadingIcon = {
                                                 if (avatarFileName == path) {
@@ -1032,7 +1047,7 @@ fun AvatarModeScreen(
                                             text = {
                                                 Column {
                                                     Text(
-                                                        text = if (isAutoRig) "Auto-Rigged: $shortName" else shortName,
+                                                        text = displayLabel,
                                                         color = if (avatarFileName == path) CyberCyan else MaterialTheme.colorScheme.onSurface
                                                     )
                                                     Text(
@@ -1620,7 +1635,9 @@ fun AvatarModeScreen(
                             )
                         }
 
-                        FirebaseOfflineNoticeBanner()
+                        if (!isLiveInferenceReady) {
+                            FirebaseOfflineNoticeBanner()
+                        }
                         }
                     }
                 }

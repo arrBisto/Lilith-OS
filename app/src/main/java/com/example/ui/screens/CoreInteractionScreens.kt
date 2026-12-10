@@ -126,6 +126,7 @@ fun AgentChatScreen(
     settings: HarnessSettingsState,
     telemetry: DeviceTelemetry,
     isBrainBusy: Boolean,
+    isLiveInferenceReady: Boolean = false,
     onHomeClick: () -> Unit,
     onModeChange: (String) -> Unit,
     onSendPrompt: (String) -> Unit,
@@ -306,9 +307,11 @@ fun AgentChatScreen(
             }
         }
 
-        FirebaseOfflineNoticeBanner(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-        )
+        if (!isLiveInferenceReady) {
+            FirebaseOfflineNoticeBanner(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+        }
 
         // Chat Stream
         LazyColumn(
@@ -474,6 +477,7 @@ fun VoiceModeScreen(
     screenOnEnabled: Boolean,
     isBrainBusy: Boolean,
     isThermalThrottled: Boolean,
+    isLiveInferenceReady: Boolean = false,
     onHomeClick: () -> Unit,
     onToggleMic: (Boolean) -> Unit,
     onUpdateVoiceState: (listening: Boolean, amplitude: Float?) -> Unit = { _, _ -> },
@@ -782,7 +786,9 @@ fun VoiceModeScreen(
             }
         )
 
-        FirebaseOfflineNoticeBanner(modifier = Modifier.padding(horizontal = 16.dp))
+        if (!isLiveInferenceReady) {
+            FirebaseOfflineNoticeBanner(modifier = Modifier.padding(horizontal = 16.dp))
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
 

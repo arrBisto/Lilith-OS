@@ -143,7 +143,8 @@ fun LilithTopBar(
 
 @Composable
 fun FirebaseOfflineNoticeBanner(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    message: String? = null
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -163,7 +164,7 @@ fun FirebaseOfflineNoticeBanner(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = stringResource(R.string.firebase_notice),
+                text = message ?: stringResource(R.string.firebase_notice),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

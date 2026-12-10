@@ -100,7 +100,11 @@ class KeystoreVaultManager(context: Context) {
     }
 
     suspend fun decryptSecret(name: String): String? = withContext(Dispatchers.IO) {
-        val raw = prefs.getString(name, null) ?: return@withContext null
+        val trimmed = name.trim()
+        val raw = prefs.getString(trimmed, null) ?: run {
+            val matchedKey = prefs.all.keys.firstOrNull { it.equals(trimmed, ignoreCase = true) }
+            if (matchedKey != null) prefs.getString(matchedKey, null) else null
+        } ?: return@withContext null
         runCatching {
             val payload = JSONObject(raw)
             val iv = Base64.decode(payload.getString("iv"), Base64.NO_WRAP)

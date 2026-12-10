@@ -4,6 +4,6 @@
     <string name="notification_channel_harness_desc">Foreground wake lock and task progress notifications for Brain, Swarm, and Proot jobs.</string>
     <string name="home_button_desc">Return to 3D Radial Dashboard</string>
     <string name="wizard_title">LILITH-OS // HARNESS INITIALIZATION</string>
-    <string name="firebase_notice">AI inference is running in offline sample mode. Enable Firebase in AI Studio to connect Gemini via Firebase AI Logic.</string>
+    <string name="firebase_notice">Standby sample mode: start C++ Brain UDS in Settings → AI &amp; Brain or add an API key (e.g. OPENROUTER_API_KEY) in Settings → Vault &amp; Security.</string>
     <string name="accessibility_service_desc">Optional Lilith-OS Device Action bridge for user-confirmed screen dumps and taps requested by the C++ Brain.</string>
 </resources>
