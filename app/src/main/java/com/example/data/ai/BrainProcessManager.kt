@@ -48,11 +48,69 @@ class BrainProcessManager(
         }
     }
 
+    fun stageBundledAssetsIfPresent(): List<String> {
+        val staged = mutableListOf<String>()
+        val bundledTargets = listOf(
+            "setup_wizard_proot.sh" to listOf(
+                File(context.filesDir, "setup_wizard_proot.sh"),
+                File(context.filesDir, "scripts/setup_wizard_proot.sh")
+            )
+        )
+        for ((assetName, destinations) in bundledTargets) {
+            val bytes = runCatching {
+                context.assets.open(assetName).use { it.readBytes() }
+            }.getOrNull() ?: continue
+
+            var anyUpdated = false
+            for (dest in destinations) {
+                if (stageBytesIfChanged(bytes, dest, executable = true)) {
+                    anyUpdated = true
+                }
+            }
+            if (anyUpdated) {
+                staged.add(assetName)
+                appendLog("[ASSETS] Staged $assetName (${bytes.size} bytes) to filesDir", isError = false)
+            }
+        }
+        return staged
+    }
+
+    internal fun stageBytesIfChanged(
+        bytes: ByteArray,
+        destination: File,
+        executable: Boolean = true
+    ): Boolean {
+        destination.parentFile?.mkdirs()
+        val unchanged = destination.exists() &&
+            destination.length() == bytes.size.toLong() &&
+            runCatching { destination.readBytes().contentEquals(bytes) }.getOrDefault(false)
+        if (unchanged) {
+            if (executable && !destination.canExecute()) {
+                destination.setExecutable(true, true)
+            }
+            return false
+        }
+        val tmp = File(destination.parentFile, "${destination.name}.tmp")
+        tmp.writeBytes(bytes)
+        if (executable) {
+            tmp.setExecutable(true, true)
+        }
+        if (!tmp.renameTo(destination)) {
+            destination.writeBytes(bytes)
+            tmp.delete()
+        }
+        if (executable) {
+            destination.setExecutable(true, true)
+        }
+        return true
+    }
+
     fun launchDaemon(binaryPath: String? = null): Result<String> {
         if (isRunning()) {
             return Result.success("lilith_brain daemon already active")
         }
         return runCatching {
+            stageBundledAssetsIfPresent()
             val dataDir = context.filesDir.absolutePath
             val resolvedBinary = resolveBinaryPath(binaryPath)
                 ?: error("lilith_brain binary not found in nativeLibraryDir or filesDir/bin")

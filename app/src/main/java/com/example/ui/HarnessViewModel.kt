@@ -365,6 +365,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             }
             loadProjectFile(workspace.pickDefaultEntryFile())
             withContext(Dispatchers.IO) {
+                brainProcessManager.stageBundledAssetsIfPresent()
                 SafPathResolver.pruneDirectory(File(appContext.filesDir, "uploads"))
             }
             val storedPat = runCatching { withContext(Dispatchers.IO) { vault.decryptSecret("GITHUB_PAT") } }
@@ -789,10 +790,18 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
 
+                val stagedNow = withContext(Dispatchers.IO) {
+                    brainProcessManager.stageBundledAssetsIfPresent()
+                }
+                if (stagedNow.isNotEmpty()) {
+                    appendLog("[ASSETS] Extracted bundled ${stagedNow.joinToString(", ")} to ${appContext.filesDir.absolutePath}")
+                }
+
                 val fsReport = withContext(Dispatchers.IO) {
                     val dataDir = appContext.filesDir
                     val prootCandidates = listOf(
                         File(dataDir, "setup_wizard_proot.sh"),
+                        File(dataDir, "scripts/setup_wizard_proot.sh"),
                         File(dataDir, "bin/proot"),
                         File(dataDir, "proot")
                     )

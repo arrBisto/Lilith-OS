@@ -262,4 +262,34 @@ class ExampleRobolectricTest {
     assertEquals(16, tempDir.listFiles()?.size ?: 0)
     tempDir.deleteRecursively()
   }
+
+  @Test
+  fun `brain process manager stages bundled scripts idempotently and skips missing assets`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val mgr = com.example.data.ai.BrainProcessManager(
+      context = context,
+      scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+    )
+
+    // Missing bundled asset in local test build does not throw
+    assertEquals(emptyList<String>(), mgr.stageBundledAssetsIfPresent())
+
+    val tempDir = File(context.cacheDir, "stage_test_${System.nanoTime()}").apply { mkdirs() }
+    val dest = File(tempDir, "scripts/setup_wizard_proot.sh")
+    val scriptV1 = "#!/system/bin/sh\necho v1\n".toByteArray()
+    val scriptV2 = "#!/system/bin/sh\necho v2\n".toByteArray()
+
+    assertEquals(true, mgr.stageBytesIfChanged(scriptV1, dest, executable = true))
+    assertEquals(true, dest.exists())
+    assertEquals(true, dest.canExecute())
+    assertEquals("#!/system/bin/sh\necho v1\n", dest.readText())
+
+    // Identical bytes are skipped cleanly
+    assertEquals(false, mgr.stageBytesIfChanged(scriptV1, dest, executable = true))
+
+    // Updated APK asset bytes overwrite cleanly
+    assertEquals(true, mgr.stageBytesIfChanged(scriptV2, dest, executable = true))
+    assertEquals("#!/system/bin/sh\necho v2\n", dest.readText())
+    tempDir.deleteRecursively()
+  }
 }
