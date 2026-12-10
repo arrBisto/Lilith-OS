@@ -48,7 +48,7 @@ class BrainProcessManager(
         }
     }
 
-    fun stageBundledAssetsIfPresent(): List<String> {
+    fun stageBundledAssetsIfPresent(): List<String> = synchronized(stageLock) {
         val staged = mutableListOf<String>()
         val bundledTargets = listOf(
             "setup_wizard_proot.sh" to listOf(
@@ -72,7 +72,11 @@ class BrainProcessManager(
                 appendLog("[ASSETS] Staged $assetName (${bytes.size} bytes) to filesDir", isError = false)
             }
         }
-        return staged
+        staged
+    }
+
+    companion object {
+        private val stageLock = Any()
     }
 
     internal fun stageBytesIfChanged(

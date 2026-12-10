@@ -271,8 +271,22 @@ class ExampleRobolectricTest {
       scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
     )
 
-    // Missing bundled asset in local test build does not throw
-    assertEquals(emptyList<String>(), mgr.stageBundledAssetsIfPresent())
+    val hasBundledScript = runCatching {
+      context.assets.open("setup_wizard_proot.sh").use { }
+      true
+    }.getOrDefault(false)
+
+    val firstStage = mgr.stageBundledAssetsIfPresent()
+    if (hasBundledScript) {
+      assertEquals(true, firstStage.isEmpty() || firstStage == listOf("setup_wizard_proot.sh"))
+      assertEquals(true, File(context.filesDir, "setup_wizard_proot.sh").canExecute())
+      assertEquals(true, File(context.filesDir, "scripts/setup_wizard_proot.sh").canExecute())
+      // Second pass is always idempotent and skips unchanged bytes
+      assertEquals(emptyList<String>(), mgr.stageBundledAssetsIfPresent())
+    } else {
+      // Missing bundled asset in local test build does not throw
+      assertEquals(emptyList<String>(), firstStage)
+    }
 
     val tempDir = File(context.cacheDir, "stage_test_${System.nanoTime()}").apply { mkdirs() }
     val dest = File(tempDir, "scripts/setup_wizard_proot.sh")
