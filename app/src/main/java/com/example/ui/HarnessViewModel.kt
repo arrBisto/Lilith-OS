@@ -345,6 +345,7 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     private var heartbeatJob: Job? = null
     private var activeInferenceJob: Job? = null
+    private var skipAutoSelectAvatarOnce: Boolean = false
 
     init {
         refreshTelemetryLoop()
@@ -355,12 +356,20 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                 workspace.switchProject(initialSettings.activeProjectId)
             }
             if (initialSettings.selectedAvatarPath.isNotBlank()) {
-                val restoredValid = withContext(Dispatchers.IO) {
-                    initialSettings.selectedAvatarPath.startsWith("content://") ||
-                        File(initialSettings.selectedAvatarPath).let { it.exists() && it.canRead() }
-                }
-                if (restoredValid) {
-                    _avatarModelUri.value = initialSettings.selectedAvatarPath
+                if (initialSettings.avatarLoadPending) {
+                    skipAutoSelectAvatarOnce = true
+                    prefs.setAvatarLoadPending(false)
+                    prefs.setSelectedAvatarPath("")
+                    _avatarModelUri.value = null
+                    _statusBanner.value = "Skipped last 3D avatar after unexpected close; using Hologram Rig"
+                } else {
+                    val restoredValid = withContext(Dispatchers.IO) {
+                        initialSettings.selectedAvatarPath.startsWith("content://") ||
+                            File(initialSettings.selectedAvatarPath).let { it.exists() && it.canRead() }
+                    }
+                    if (restoredValid) {
+                        _avatarModelUri.value = initialSettings.selectedAvatarPath
+                    }
                 }
             }
             loadProjectFile(workspace.pickDefaultEntryFile())
@@ -375,11 +384,16 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
             }
             if (initialSettings.udsBridgeEnabled) {
                 launch(Dispatchers.IO) {
-                    val reachable = udsBrainClient.ping(initialSettings.udsSocketName)
-                    if (!reachable && initialSettings.autoLaunchBrainOnStartup && brainProcessManager.resolveBinaryPath() != null) {
-                        if (brainProcessManager.launchDaemon().isSuccess) {
-                            delay(450L)
-                            udsBrainClient.ping(initialSettings.udsSocketName)
+                    val connected = ensureBrainConnected(
+                        socketName = initialSettings.udsSocketName,
+                        allowAutoLaunch = initialSettings.autoLaunchBrainOnStartup
+                    )
+                    _brainStatusLabel.value = when {
+                        connected -> "UDS Live (@${initialSettings.udsSocketName})"
+                        brainProcessManager.resolveBinaryPath() == null -> "Standby: Brain binary missing"
+                        else -> {
+                            val tail = brainProcessManager.logs.value.lastOrNull()?.take(48)
+                            if (!tail.isNullOrBlank()) "Standby: $tail" else "Standby: UDS not bound"
                         }
                     }
                 }
@@ -828,9 +842,11 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                             ?: "/storage/emulated/0/Download/vrm models"
                     )
                     val avatars = if (avatarsDir.exists() && avatarsDir.canRead()) {
-                        avatarsDir.listFiles()?.filter {
-                            it.isFile && it.extension.lowercase() in setOf("vrm", "glb", "gltf")
-                        }.orEmpty()
+                        avatarsDir.walkTopDown()
+                            .maxDepth(3)
+                            .onEnter { !it.name.startsWith(".") }
+                            .filter { it.isFile && it.extension.lowercase() in setOf("vrm", "glb", "gltf") }
+                            .toList()
                     } else emptyList()
 
                     val brainBin = brainProcessManager.resolveBinaryPath()
@@ -860,11 +876,12 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                 appendLog("[AVATARS] Found ${avatars.size} .vrm/.glb/.gltf file(s) in ${currentSettings.avatarsDirUri}")
 
                 val udsLive = if (currentSettings.udsBridgeEnabled) {
-                    if (brainBinary != null && !udsBrainClient.ping(currentSettings.udsSocketName) && currentSettings.autoLaunchBrainOnStartup) {
-                        brainProcessManager.launchDaemon(brainBinary)
-                        delay(450L)
+                    withContext(Dispatchers.IO) {
+                        ensureBrainConnected(
+                            socketName = currentSettings.udsSocketName,
+                            allowAutoLaunch = currentSettings.autoLaunchBrainOnStartup
+                        )
                     }
-                    udsBrainClient.ping(currentSettings.udsSocketName)
                 } else false
 
                 appendLog(
@@ -1376,17 +1393,29 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val (label, resolvedPath) = withContext(Dispatchers.IO) {
                 val displayName = SafPathResolver.getDisplayName(appContext, uri)
-                val copiedPath = SafPathResolver.copyUriToAppSubdir(
-                    context = appContext,
-                    uri = uri,
-                    subdir = "lilith_os/avatars",
-                    prefixTimestamp = false,
-                    enforceImageCap = false
-                )
-                displayName to copiedPath.ifBlank { uri.toString() }
+                val isExternalGltf = displayName.endsWith(".gltf", ignoreCase = true)
+                val directReadable = if (isExternalGltf) {
+                    SafPathResolver.resolveReadableFilePath(appContext, uri)
+                } else {
+                    null
+                }
+                val resolved = if (!directReadable.isNullOrBlank()) {
+                    directReadable
+                } else {
+                    SafPathResolver.copyUriToAppSubdir(
+                        context = appContext,
+                        uri = uri,
+                        subdir = "lilith_os/avatars",
+                        prefixTimestamp = false,
+                        enforceImageCap = false
+                    ).ifBlank { uri.toString() }
+                }
+                displayName to resolved
             }
-            _avatarModelUri.value = resolvedPath
+            skipAutoSelectAvatarOnce = false
+            prefs.setAvatarLoadPending(true)
             prefs.setSelectedAvatarPath(resolvedPath)
+            _avatarModelUri.value = resolvedPath
             refreshAvailableAvatars()
             _statusBanner.value = "Loaded & saved avatar model: $label"
         }
@@ -1394,15 +1423,34 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectAvatarPath(pathOrUri: String?) {
         haptic()
-        _avatarModelUri.value = pathOrUri
+        skipAutoSelectAvatarOnce = pathOrUri.isNullOrBlank()
         viewModelScope.launch {
+            prefs.setAvatarLoadPending(!pathOrUri.isNullOrBlank())
             prefs.setSelectedAvatarPath(pathOrUri.orEmpty())
         }
+        _avatarModelUri.value = pathOrUri
         _statusBanner.value = if (pathOrUri.isNullOrBlank()) {
             "Switched avatar to Compose Hologram fallback"
         } else {
             "Loaded Filament 3D avatar: ${pathOrUri.substringAfterLast('/')}"
         }
+    }
+
+    fun markAvatarRenderHealthy() {
+        viewModelScope.launch {
+            if (settings.value.avatarLoadPending) {
+                prefs.setAvatarLoadPending(false)
+            }
+        }
+    }
+
+    fun handleAvatarRenderFailure(reason: String) {
+        viewModelScope.launch {
+            if (settings.value.avatarLoadPending) {
+                prefs.setAvatarLoadPending(false)
+            }
+        }
+        _statusBanner.value = "3D avatar fallback active: $reason"
     }
 
     fun refreshAvailableAvatars() {
@@ -1414,26 +1462,37 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
                 if (autoRigged.exists() && autoRigged.canRead()) {
                     results += autoRigged.absolutePath
                 }
-                val dirsToScan = buildList {
-                    add(File("/storage/emulated/0/Download/vrm models"))
-                    if (customDir.startsWith("/")) add(File(customDir))
-                    add(File(appContext.filesDir, "lilith_os/avatars"))
+                val scanSpecs = buildList {
+                    add(File("/storage/emulated/0/Download/vrm models") to 3)
+                    add(File("/storage/emulated/0/Download/VRM Models") to 3)
+                    add(File("/storage/emulated/0/Download") to 2)
+                    if (customDir.startsWith("/")) {
+                        add(File(customDir) to 3)
+                    } else if (customDir.startsWith("content://")) {
+                        val mapped = SafPathResolver.resolveTreeUriToPath(appContext, Uri.parse(customDir))
+                        if (mapped.startsWith("/")) add(File(mapped) to 3)
+                    }
+                    add(File(appContext.filesDir, "lilith_os/avatars") to 3)
                 }
-                for (dir in dirsToScan) {
+                val validExts = setOf("glb", "vrm", "gltf")
+                for ((dir, maxDepth) in scanSpecs) {
                     if (dir.exists() && dir.isDirectory && dir.canRead()) {
-                        dir.listFiles()?.forEach { file ->
-                            val ext = file.extension.lowercase()
-                            if (file.isFile && (ext == "glb" || ext == "vrm" || ext == "gltf")) {
-                                results += file.absolutePath
+                        dir.walkTopDown()
+                            .maxDepth(maxDepth)
+                            .onEnter { !it.name.startsWith(".") }
+                            .forEach { file ->
+                                if (file.isFile && file.extension.lowercase() in validExts) {
+                                    results += file.absolutePath
+                                }
                             }
-                        }
                     }
                 }
-                results.toList()
+                results.toList().sortedBy { it.substringAfterLast('/').lowercase() }
             }
             _availableAvatarPaths.value = found
-            if (_avatarModelUri.value == null && found.isNotEmpty()) {
-                _avatarModelUri.value = found.first()
+            if (_avatarModelUri.value == null && !skipAutoSelectAvatarOnce && found.isNotEmpty()) {
+                val candidate = found.firstOrNull { !it.endsWith(".vrm", ignoreCase = true) } ?: found.first()
+                _avatarModelUri.value = candidate
             }
         }
     }
@@ -2218,14 +2277,42 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private suspend fun ensureBrainConnected(
+        socketName: String,
+        allowAutoLaunch: Boolean
+    ): Boolean {
+        if (udsBrainClient.ping(socketName)) return true
+        if (!allowAutoLaunch || brainProcessManager.resolveBinaryPath() == null) {
+            return false
+        }
+        val launched = brainProcessManager.launchDaemon(udsSocketName = socketName)
+        if (launched.isFailure) return false
+        for (attempt in 0 until 16) {
+            delay(300L)
+            if (udsBrainClient.ping(socketName)) return true
+            if (attempt >= 1 && !brainProcessManager.isRunning()) break
+        }
+        return false
+    }
+
     fun pingBrainUds() {
         haptic()
-        viewModelScope.launch {
-            val ok = udsBrainClient.ping(settings.value.udsSocketName)
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = settings.value
+            val ok = ensureBrainConnected(
+                socketName = current.udsSocketName,
+                allowAutoLaunch = current.autoLaunchBrainOnStartup
+            )
+            _brainStatusLabel.value = if (ok) "UDS Live (@${current.udsSocketName})" else "Standby: UDS not bound"
             _statusBanner.value = if (ok) {
-                "C++ Brain UDS connected on @${settings.value.udsSocketName}"
+                "C++ Brain UDS connected on @${current.udsSocketName}"
             } else {
-                "No C++ Brain listening on @${settings.value.udsSocketName} (standby mode)"
+                val tail = brainProcessManager.logs.value.lastOrNull()
+                if (!tail.isNullOrBlank()) {
+                    "Brain offline on @${current.udsSocketName}: $tail"
+                } else {
+                    "No C++ Brain listening on @${current.udsSocketName} (standby mode)"
+                }
             }
         }
     }
@@ -2462,11 +2549,26 @@ class HarnessViewModel(application: Application) : AndroidViewModel(application)
     fun launchLocalBrainDaemon() {
         haptic(heavy = true)
         viewModelScope.launch(Dispatchers.IO) {
-            brainProcessManager.launchDaemon()
+            val socketName = settings.value.udsSocketName
+            brainProcessManager.launchDaemon(udsSocketName = socketName)
                 .onSuccess { msg ->
-                    _statusBanner.value = "Brain daemon: $msg (argv[1]=${appContext.filesDir.absolutePath})"
-                    delay(450L)
-                    pingBrainUds()
+                    _statusBanner.value = "Starting Brain daemon: $msg"
+                    var connected = false
+                    for (attempt in 0 until 16) {
+                        delay(300L)
+                        if (udsBrainClient.ping(socketName)) {
+                            connected = true
+                            break
+                        }
+                        if (attempt >= 1 && !brainProcessManager.isRunning()) break
+                    }
+                    _brainStatusLabel.value = if (connected) "UDS Live (@$socketName)" else "Brain daemon exited"
+                    _statusBanner.value = if (connected) {
+                        "C++ Brain UDS connected on @$socketName"
+                    } else {
+                        val tail = brainProcessManager.logs.value.lastOrNull().orEmpty()
+                        "Brain started but UDS @$socketName did not bind ($tail)".trim()
+                    }
                 }
                 .onFailure { err ->
                     _statusBanner.value = "Brain launch skipped: ${err.message}"

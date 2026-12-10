@@ -109,13 +109,19 @@ class BrainProcessManager(
         return true
     }
 
-    fun launchDaemon(binaryPath: String? = null): Result<String> {
+    fun launchDaemon(
+        binaryPath: String? = null,
+        udsSocketName: String = "lilith_brain_uds"
+    ): Result<String> {
         if (isRunning()) {
             return Result.success("lilith_brain daemon already active")
         }
         return runCatching {
             stageBundledAssetsIfPresent()
             val dataDir = context.filesDir.absolutePath
+            val tmpDir = context.cacheDir.apply { mkdirs() }.absolutePath
+            val nativeLibDir = context.applicationInfo.nativeLibraryDir.orEmpty()
+            val cleanSocket = udsSocketName.trim().ifBlank { "lilith_brain_uds" }.removePrefix("@")
             val resolvedBinary = resolveBinaryPath(binaryPath)
                 ?: error("lilith_brain binary not found in nativeLibraryDir or filesDir/bin")
 
@@ -123,11 +129,22 @@ class BrainProcessManager(
                 .directory(context.filesDir)
                 .apply {
                     environment()["LILITH_DATA_DIR"] = dataDir
+                    environment()["LILITH_UDS_SOCKET_NAME"] = cleanSocket
+                    environment()["HOME"] = dataDir
+                    environment()["TMPDIR"] = tmpDir
+                    if (nativeLibDir.isNotBlank()) {
+                        val existingLd = environment()["LD_LIBRARY_PATH"]
+                        environment()["LD_LIBRARY_PATH"] = if (existingLd.isNullOrBlank()) {
+                            nativeLibDir
+                        } else {
+                            "$nativeLibDir:$existingLd"
+                        }
+                    }
                 }
                 .start()
 
             process = proc
-            appendLog("[BRAIN] Started $resolvedBinary $dataDir", isError = false)
+            appendLog("[BRAIN] Started $resolvedBinary $dataDir (socket=@$cleanSocket)", isError = false)
             startStreamMonitors(proc)
             resolvedBinary
         }

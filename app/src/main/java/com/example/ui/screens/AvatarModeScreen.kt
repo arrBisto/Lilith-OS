@@ -159,7 +159,9 @@ fun AvatarModeScreen(
     onConsumeTtsClause: (Long) -> Unit,
     onConsumeTtsAudioFrame: (Long) -> Unit = {},
     onBargeInCancel: () -> Unit,
-    onTriggerLipSyncTest: () -> Unit
+    onTriggerLipSyncTest: () -> Unit,
+    onAvatarRenderHealthy: () -> Unit = {},
+    onAvatarRenderFailure: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
@@ -578,7 +580,9 @@ fun AvatarModeScreen(
                     accent = accent,
                     emotionTag = currentEmotionCue,
                     zoomResetSignal = zoomResetSignal,
-                    onZoomScaleChanged = { zoomScale = it }
+                    onZoomScaleChanged = { zoomScale = it },
+                    onRenderHealthy = onAvatarRenderHealthy,
+                    onRenderFailure = onAvatarRenderFailure
                 )
 
                 // Circular Settings Button directly underneath the Home icon in LilithTopBar

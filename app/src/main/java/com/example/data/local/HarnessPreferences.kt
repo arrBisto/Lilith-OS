@@ -52,6 +52,7 @@ data class HarnessSettingsState(
     val avatarVoiceId: String = "female",
     val lilithNsfwEnabled: Boolean = false,
     val selectedAvatarPath: String = "",
+    val avatarLoadPending: Boolean = false,
     val autoLaunchBrainOnStartup: Boolean = true,
     val githubOAuthClientId: String = ""
 )
@@ -95,6 +96,7 @@ class HarnessPreferences(private val context: Context) {
         val AVATAR_VOICE_ID = stringPreferencesKey("avatar_voice_id")
         val LILITH_NSFW = booleanPreferencesKey("lilith_nsfw")
         val SELECTED_AVATAR_PATH = stringPreferencesKey("selected_avatar_path")
+        val AVATAR_LOAD_PENDING = booleanPreferencesKey("avatar_load_pending")
         val AUTO_LAUNCH_BRAIN = booleanPreferencesKey("auto_launch_brain")
         val GITHUB_OAUTH_CLIENT_ID = stringPreferencesKey("github_oauth_client_id")
     }
@@ -139,6 +141,7 @@ class HarnessPreferences(private val context: Context) {
             avatarVoiceId = prefs[Keys.AVATAR_VOICE_ID] ?: "female",
             lilithNsfwEnabled = prefs[Keys.LILITH_NSFW] ?: false,
             selectedAvatarPath = prefs[Keys.SELECTED_AVATAR_PATH] ?: "",
+            avatarLoadPending = prefs[Keys.AVATAR_LOAD_PENDING] ?: false,
             autoLaunchBrainOnStartup = prefs[Keys.AUTO_LAUNCH_BRAIN] ?: true,
             githubOAuthClientId = prefs[Keys.GITHUB_OAUTH_CLIENT_ID] ?: ""
         )
@@ -195,6 +198,7 @@ class HarnessPreferences(private val context: Context) {
     suspend fun setAvatarVoiceId(voiceId: String) = update { it[Keys.AVATAR_VOICE_ID] = voiceId }
     suspend fun setLilithNsfwEnabled(enabled: Boolean) = update { it[Keys.LILITH_NSFW] = enabled }
     suspend fun setSelectedAvatarPath(path: String) = update { it[Keys.SELECTED_AVATAR_PATH] = path }
+    suspend fun setAvatarLoadPending(pending: Boolean) = update { it[Keys.AVATAR_LOAD_PENDING] = pending }
     suspend fun setAutoLaunchBrainOnStartup(enabled: Boolean) = update { it[Keys.AUTO_LAUNCH_BRAIN] = enabled }
     suspend fun setGitHubOAuthClientId(clientId: String) = update {
         it[Keys.GITHUB_OAUTH_CLIENT_ID] = clientId.trim()

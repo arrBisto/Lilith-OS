@@ -278,7 +278,9 @@ class MainActivity : ComponentActivity() {
                                             onConsumeTtsClause = vm::consumeTtsClause,
                                             onConsumeTtsAudioFrame = vm::consumeTtsAudioFrame,
                                             onBargeInCancel = { vm.bargeInCancelAvatar(false) },
-                                            onTriggerLipSyncTest = vm::triggerAvatarLipSyncTest
+                                            onTriggerLipSyncTest = vm::triggerAvatarLipSyncTest,
+                                            onAvatarRenderHealthy = vm::markAvatarRenderHealthy,
+                                            onAvatarRenderFailure = vm::handleAvatarRenderFailure
                                         )
                                     }
 

@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.SurfaceView
 import androidx.compose.animation.core.LinearEasing
@@ -17,7 +18,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -132,6 +136,8 @@ fun FilamentAvatarStage(
     emotionTag: String = "",
     zoomResetSignal: Int = 0,
     onZoomScaleChanged: (Float) -> Unit = {},
+    onRenderHealthy: () -> Unit = {},
+    onRenderFailure: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -164,6 +170,7 @@ fun FilamentAvatarStage(
         } else {
             loadedAsset = null
             activeRendererLabel = if (asset == null) "HOLOGRAM RIG" else "HOLOGRAM FALLBACK"
+            onRenderFailure("Unsupported or unreadable 3D avatar file")
         }
     }
 
@@ -188,9 +195,11 @@ fun FilamentAvatarStage(
                     zoomScale = nextZoom
                     onZoomScaleChanged(nextZoom)
                 },
-                onFailure = {
+                onRenderHealthy = onRenderHealthy,
+                onFailure = { reason ->
                     filamentRenderFailed = true
                     activeRendererLabel = "HOLOGRAM FALLBACK"
+                    onRenderFailure(reason)
                 }
             )
         } else {
@@ -201,6 +210,7 @@ fun FilamentAvatarStage(
                 micRmsLevel = micRmsLevel,
                 accent = accent,
                 zoomScale = zoomScale,
+                zoomResetSignal = zoomResetSignal,
                 onZoomScaleChange = { nextZoom ->
                     zoomScale = nextZoom
                     onZoomScaleChanged(nextZoom)
@@ -243,10 +253,16 @@ private fun FilamentGlbSurface(
     zoomScale: Float,
     zoomResetSignal: Int,
     onZoomScaleChange: (Float) -> Unit,
-    onFailure: () -> Unit
+    onRenderHealthy: () -> Unit,
+    onFailure: (String) -> Unit
 ) {
     var viewerHolder by remember { mutableStateOf<ModelViewer?>(null) }
     var morphChannels by remember { mutableStateOf<List<MorphChannel>>(emptyList()) }
+    var healthyReported by remember(asset) { mutableStateOf(false) }
+
+    val baseRootTransform = remember { FloatArray(16) }
+    var hasBaseRootTransform by remember { mutableStateOf(false) }
+    val modelPanOffset = remember { FloatArray(3) }
 
     val choreographer = remember { Choreographer.getInstance() }
     val startTimeNanos = remember { System.nanoTime() }
@@ -257,6 +273,32 @@ private fun FilamentGlbSurface(
     val latestMorphChannels by rememberUpdatedState(morphChannels)
     val latestZoomScale by rememberUpdatedState(zoomScale)
     val latestOnZoomScaleChange by rememberUpdatedState(onZoomScaleChange)
+    val latestOnRenderHealthy by rememberUpdatedState(onRenderHealthy)
+    val latestOnFailure by rememberUpdatedState(onFailure)
+
+    fun captureBaseRootTransform(mv: ModelViewer) {
+        val rootEntity = mv.asset?.root ?: 0
+        val tm = mv.engine.transformManager
+        if (rootEntity != 0 && tm.hasComponent(rootEntity)) {
+            tm.getTransform(tm.getInstance(rootEntity), baseRootTransform)
+            hasBaseRootTransform = true
+        } else {
+            hasBaseRootTransform = false
+        }
+    }
+
+    fun applyRootPanTransform(mv: ModelViewer) {
+        if (!hasBaseRootTransform) return
+        val rootEntity = mv.asset?.root ?: 0
+        val tm = mv.engine.transformManager
+        if (rootEntity != 0 && tm.hasComponent(rootEntity)) {
+            val mat = baseRootTransform.copyOf()
+            mat[12] += modelPanOffset[0]
+            mat[13] += modelPanOffset[1]
+            mat[14] += modelPanOffset[2]
+            tm.setTransform(tm.getInstance(rootEntity), mat)
+        }
+    }
 
     val frameCallback = remember {
         object : Choreographer.FrameCallback {
@@ -283,8 +325,12 @@ private fun FilamentGlbSurface(
                         )
                     }
                     mv.render(frameTimeNanos)
-                }.onFailure {
-                    onFailure()
+                    if (!healthyReported && mv.asset != null) {
+                        healthyReported = true
+                        latestOnRenderHealthy()
+                    }
+                }.onFailure { err ->
+                    latestOnFailure(err.message ?: "Filament frame render failed")
                 }
             }
         }
@@ -299,10 +345,13 @@ private fun FilamentGlbSurface(
 
     LaunchedEffect(zoomResetSignal) {
         if (zoomResetSignal > 0) {
+            modelPanOffset.fill(0f)
             val mv = viewerHolder ?: return@LaunchedEffect
             runCatching {
                 mv.cameraFocalLength = 28f
+                mv.clearRootTransform()
                 mv.transformToUnitCube()
+                captureBaseRootTransform(mv)
             }
         }
     }
@@ -311,6 +360,8 @@ private fun FilamentGlbSurface(
         choreographer.postFrameCallback(frameCallback)
         onDispose {
             choreographer.removeFrameCallback(frameCallback)
+            morphChannels = emptyList()
+            hasBaseRootTransform = false
             runCatching { viewerHolder?.destroyModel() }
             viewerHolder = null
         }
@@ -323,6 +374,11 @@ private fun FilamentGlbSurface(
         factory = { ctx ->
             SurfaceView(ctx).apply {
                 var activeViewer: ModelViewer? = null
+                var wasMultiTouch = false
+                var prevMidX = 0f
+                var prevMidY = 0f
+                val camMatrix = FloatArray(16)
+
                 val scaleDetector = ScaleGestureDetector(
                     ctx,
                     object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -347,16 +403,60 @@ private fun FilamentGlbSurface(
                             .intensity(28_000f)
                             .build(engine)
                     }
-                }.getOrElse {
-                    onFailure()
+                }.getOrElse { err ->
+                    latestOnFailure(err.message ?: "Filament ModelViewer init failed")
                     null
                 }
                 activeViewer = created
                 viewerHolder = created
                 setOnTouchListener { _, event ->
                     scaleDetector.onTouchEvent(event)
-                    if (!scaleDetector.isInProgress && event.pointerCount <= 1) {
-                        activeViewer?.onTouchEvent(event)
+                    val mv = activeViewer
+                    val pointers = event.pointerCount
+                    when {
+                        pointers >= 2 -> {
+                            val midX = 0.5f * (event.getX(0) + event.getX(1))
+                            val midY = 0.5f * (event.getY(0) + event.getY(1))
+                            if (!wasMultiTouch) {
+                                wasMultiTouch = true
+                                prevMidX = midX
+                                prevMidY = midY
+                                if (mv != null) {
+                                    val cancelEvent = MotionEvent.obtain(event).apply {
+                                        action = MotionEvent.ACTION_CANCEL
+                                    }
+                                    runCatching { mv.onTouchEvent(cancelEvent) }
+                                    cancelEvent.recycle()
+                                }
+                            } else if (event.actionMasked == MotionEvent.ACTION_MOVE && mv != null) {
+                                val dxPx = midX - prevMidX
+                                val dyPx = midY - prevMidY
+                                prevMidX = midX
+                                prevMidY = midY
+                                runCatching {
+                                    mv.camera.getModelMatrix(camMatrix)
+                                    val scale = 2.15f / (height.toFloat().coerceAtLeast(320f) * latestZoomScale.coerceAtLeast(0.45f))
+                                    val worldDx = dxPx * scale
+                                    val worldDy = -dyPx * scale
+                                    modelPanOffset[0] = (modelPanOffset[0] + camMatrix[0] * worldDx + camMatrix[4] * worldDy).coerceIn(-2.5f, 2.5f)
+                                    modelPanOffset[1] = (modelPanOffset[1] + camMatrix[1] * worldDx + camMatrix[5] * worldDy).coerceIn(-2.5f, 2.5f)
+                                    modelPanOffset[2] = (modelPanOffset[2] + camMatrix[2] * worldDx + camMatrix[6] * worldDy).coerceIn(-2.5f, 2.5f)
+                                    applyRootPanTransform(mv)
+                                }
+                            }
+                        }
+                        event.actionMasked == MotionEvent.ACTION_UP ||
+                            event.actionMasked == MotionEvent.ACTION_CANCEL -> {
+                            if (!wasMultiTouch) {
+                                mv?.onTouchEvent(event)
+                            }
+                            wasMultiTouch = false
+                        }
+                        else -> {
+                            if (!wasMultiTouch) {
+                                mv?.onTouchEvent(event)
+                            }
+                        }
                     }
                     true
                 }
@@ -365,20 +465,32 @@ private fun FilamentGlbSurface(
         update = {
             val mv = viewerHolder ?: return@AndroidView
             runCatching {
+                morphChannels = emptyList()
+                hasBaseRootTransform = false
+                modelPanOffset.fill(0f)
                 mv.destroyModel()
+                val directBuf = ByteBuffer.allocateDirect(asset.bytes.size).apply {
+                    put(asset.bytes)
+                    flip()
+                }
                 if (asset.isBinaryGlb) {
-                    mv.loadModelGlb(ByteBuffer.wrap(asset.bytes))
+                    mv.loadModelGlb(directBuf)
                 } else {
-                    mv.loadModelGltf(ByteBuffer.wrap(asset.bytes)) { uri ->
+                    mv.loadModelGltf(directBuf) { uri ->
                         resolveGltfResourceBuffer(uri, asset.baseDir)
                     }
                 }
+                if (mv.asset == null) {
+                    error("Filament could not parse 3D model")
+                }
                 mv.transformToUnitCube()
+                captureBaseRootTransform(mv)
                 mv.cameraFocalLength = (28f * latestZoomScale).coerceIn(12f, 96f)
                 morphChannels = extractMorphChannels(mv)
-            }.onFailure {
+            }.onFailure { err ->
                 morphChannels = emptyList()
-                onFailure()
+                hasBaseRootTransform = false
+                latestOnFailure(err.message ?: "3D avatar load failed")
             }
         }
     )
@@ -391,6 +503,7 @@ private fun extractMorphChannels(mv: ModelViewer): List<MorphChannel> {
     for (entity in loaded.entities) {
         if (!rm.hasComponent(entity)) continue
         val instance = rm.getInstance(entity)
+        if (instance == 0) continue
         val count = rm.getMorphTargetCount(instance)
         if (count <= 0) continue
         val names = runCatching { loaded.getMorphTargetNames(entity) }.getOrNull() ?: emptyArray()
@@ -448,6 +561,7 @@ private fun applyFacialMorphFrame(
     speaking: Boolean,
     emotionTag: String
 ) {
+    if (mv.asset == null) return
     val rm = mv.engine.renderableManager
     val blinkCycle = elapsedSec % 4.2f
     val blinkWeight = when {
@@ -468,6 +582,7 @@ private fun applyFacialMorphFrame(
     val surpriseW = if (cue.contains("surpris") || cue.contains("curious") || cue.contains("tease")) 0.45f else 0f
 
     for (ch in channels) {
+        if (rm.getMorphTargetCount(ch.instance) < ch.count) continue
         val buf = ch.buffer
         buf.fill(0f)
         if (ch.aaIdx in 0 until ch.count) buf[ch.aaIdx] = aaW
@@ -481,7 +596,7 @@ private fun applyFacialMorphFrame(
         if (ch.angryIdx in 0 until ch.count) buf[ch.angryIdx] = angryW
         if (ch.sorrowIdx in 0 until ch.count) buf[ch.sorrowIdx] = sorrowW
         if (ch.surpriseIdx in 0 until ch.count) buf[ch.surpriseIdx] = surpriseW
-        rm.setMorphWeights(ch.instance, buf, ch.count)
+        rm.setMorphWeights(ch.instance, buf, 0)
     }
 }
 
@@ -493,12 +608,22 @@ private fun ComposeHologramFallbackRig(
     micRmsLevel: Float,
     accent: Color,
     zoomScale: Float,
+    zoomResetSignal: Int,
     onZoomScaleChange: (Float) -> Unit
 ) {
     var yaw by remember { mutableFloatStateOf(0f) }
     var pitch by remember { mutableFloatStateOf(0f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
     val latestZoom by rememberUpdatedState(zoomScale)
     val latestOnZoomChange by rememberUpdatedState(onZoomScaleChange)
+
+    LaunchedEffect(zoomResetSignal) {
+        if (zoomResetSignal > 0) {
+            panOffset = Offset.Zero
+            yaw = 0f
+            pitch = 0f
+        }
+    }
 
     val infinite = rememberInfiniteTransition(label = "avatar_hologram_idle")
     val breathe by infinite.animateFloat(
@@ -518,22 +643,40 @@ private fun ComposeHologramFallbackRig(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    if (zoom != 1f) {
-                        val updatedZoom = (latestZoom * zoom).coerceIn(0.45f, 3.2f)
-                        latestOnZoomChange(updatedZoom)
-                    }
-                    if (pan != Offset.Zero) {
-                        yaw = (yaw + pan.x * 0.18f).coerceIn(-40f, 40f)
-                        pitch = (pitch - pan.y * 0.18f).coerceIn(-30f, 30f)
-                    }
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        val zoom = event.calculateZoom()
+                        val pan = event.calculatePan()
+                        if (pressedCount >= 2) {
+                            if (zoom != 1f) {
+                                val updatedZoom = (latestZoom * zoom).coerceIn(0.45f, 3.2f)
+                                latestOnZoomChange(updatedZoom)
+                            }
+                            if (pan != Offset.Zero) {
+                                val maxX = size.width * 0.45f
+                                val maxY = size.height * 0.45f
+                                panOffset = Offset(
+                                    x = (panOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                    y = (panOffset.y + pan.y).coerceIn(-maxY, maxY)
+                                )
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (pressedCount == 1 && pan != Offset.Zero) {
+                            yaw = (yaw + pan.x * 0.18f).coerceIn(-40f, 40f)
+                            pitch = (pitch - pan.y * 0.18f).coerceIn(-30f, 30f)
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
                 }
             },
         contentAlignment = Alignment.Center
     ) {
         val orbSize = (maxHeight * 0.56f).coerceIn(88.dp, 220.dp)
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val center = Offset(size.width / 2f, size.height / 2f)
+            val center = Offset(size.width / 2f + panOffset.x, size.height / 2f + panOffset.y)
             val baseRadius = (size.minDimension * 0.34f * zoomScale).coerceIn(32f, size.maxDimension * 0.85f)
             val activeBoost = when {
                 isMicListening -> micRmsLevel * 28f
@@ -584,7 +727,8 @@ private fun ComposeHologramFallbackRig(
                 scaleY = zoomScale
                 rotationY = yaw
                 rotationX = pitch
-                translationY = breathe
+                translationX = panOffset.x
+                translationY = breathe + panOffset.y
             }
         ) {
             Surface(
@@ -695,6 +839,6 @@ private fun isValidGlbHeader(bytes: ByteArray): Boolean {
 
 private fun isValidGltfJson(bytes: ByteArray): Boolean {
     if (bytes.size < 16) return false
-    val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8).trimStart()
-    return head.startsWith("{") && head.contains("\"asset\"")
+    val head = String(bytes, 0, minOf(bytes.size, 4096), Charsets.UTF_8).trimStart()
+    return head.startsWith("{") && (head.contains("\"asset\"") || head.contains("\"scenes\"") || head.contains("\"nodes\""))
 }

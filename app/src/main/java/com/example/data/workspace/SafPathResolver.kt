@@ -56,6 +56,19 @@ object SafPathResolver {
         }
     }
 
+    fun resolveReadableFilePath(context: Context, uri: Uri): String? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val f = File(uri.path.orEmpty())
+            return if (f.isFile && f.canRead()) f.absolutePath else null
+        }
+        val mapped = resolveTreeUriToPath(context, uri)
+        if (mapped.startsWith("/")) {
+            val f = File(mapped)
+            if (f.isFile && f.canRead()) return f.absolutePath
+        }
+        return null
+    }
+
     fun copyUriToAppSubdir(
         context: Context,
         uri: Uri,
